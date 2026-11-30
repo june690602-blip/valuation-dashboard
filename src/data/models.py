@@ -95,6 +95,17 @@ class IsETFError(ValueError):
     """
 
 
+class SourceUnavailable(RuntimeError):
+    """종목은 멀쩡한데 **원천이 지금 답하지 않을 때**.
+
+    '못 찾음·상장폐지'(ValueError → 400, 사용자가 고칠 수 있다)와 가르려고 따로 둔다.
+    운영에서 야후가 종목 정보 통로만 401로 막았는데, 그 실패가 빈 값으로 흘러
+    *"상장폐지·거래정지 종목"*이라는 틀린 원인으로 두 달간 나갔다. 서버는 이걸 503으로
+    보내고 문구를 그대로 보여 준다 — 다시 시도하면 될 수 있는 실패다.
+    `ValueError`를 상속하지 않는다(서버의 400 분기에 먼저 잡히면 안 된다).
+    """
+
+
 def recomm_label(score: float | None) -> str | None:
     """투자의견 점수(1~5, 5=적극매수 통일 척도) → 한국어 라벨."""
     if score is None:

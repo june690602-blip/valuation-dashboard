@@ -9,6 +9,9 @@
   var DV = window.DV;
   var ATTR = DV.ATTR, el = DV.el, esc = DV.esc, $ = DV.$, tiles = DV.tiles,
       loadBasket = DV.loadBasket, saveBasket = DV.saveBasket, wireSeg = DV.wireSeg;
+  /* 뉴스 링크는 http/https만 — `esc()`는 `javascript:` URL을 막지 못한다. stock-format.js의
+     `safeUrl`과 같은 규칙인데 bond.html은 그 파일을 싣지 않아 한 줄을 여기 둔다. */
+  function safeUrl(u) { return /^https?:\/\//i.test(String(u == null ? '' : u)) ? String(u) : '#'; }
 
 
   /* ── 채권 수학은 finmath.js 한 벌 — 파이썬 쌍둥이(bond_math.py)와 CI가 대조한다(#84). ── */
@@ -287,7 +290,7 @@
     $('bondNews').innerHTML = news.map(function (it) {
       var tags = (it.tags || []).map(function (t) { return '<span style="font-family:var(--font-mono);font-size:10px;color:#fff;background:var(--dv-navy);border-radius:var(--radius-sm);padding:2px 6px;margin-left:4px">' + esc(t) + '</span>'; }).join('');
       var meta = [it.source, it.date].filter(Boolean).join(' · ');
-      return '<a href="' + esc(it.link || '#') + '" target="_blank" rel="noopener" style="display:block;font-size:13.5px;margin-top:12px;line-height:1.5">' + esc(it.title) + tags + '</a><div style="font-size:11px;color:var(--ink-3);margin-top:2px">' + esc(meta) + '</div>';
+      return '<a href="' + esc(safeUrl(it.link)) + '" target="_blank" rel="noopener" style="display:block;font-size:13.5px;margin-top:12px;line-height:1.5">' + esc(it.title) + tags + '</a><div style="font-size:11px;color:var(--ink-3);margin-top:2px">' + esc(meta) + '</div>';
     }).join('') + '<div style="font-size:11px;color:var(--ink-3);margin-top:14px">태그는 PEST(정책·경제·사회·기술) 관점의 키워드 분류입니다.</div>';
   }
 

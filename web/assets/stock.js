@@ -20,7 +20,7 @@
   var FMT = window.DVFmt;
   var won = FMT.won, fmtPrice = FMT.fmtPrice, fmtMoney = FMT.fmtMoney, fmtPct = FMT.fmtPct,
       fmtX = FMT.fmtX, fmtSigned = FMT.fmtSigned, fmtMult = FMT.fmtMult, na = FMT.na,
-      compactWon = FMT.compactWon;
+      compactWon = FMT.compactWon, perShare = FMT.perShare, safeUrl = FMT.safeUrl;
   var VERDICTS = FMT.VERDICTS, vIdx = FMT.vIdx, vPos = FMT.vPos, vTone = FMT.vTone;
 
 
@@ -98,7 +98,7 @@
   function normalizedBasis(nz) {
     if (!nz || nz.eps == null || nz.per == null) return '';
     var body = '<div>' + nz.years + '년 평균 순이익으로 계산한 정상 EPS '
-      + won(nz.eps) + '</div>'
+      + perShare(nz.eps) + '</div>'
       + '<div>× 적정 PER ' + nz.per.toFixed(1) + '배 (업종·규모·수익성 회귀)</div>';
     if (nz.ratio != null) {
       body += '<div class="foldrow-sum">'
@@ -202,10 +202,10 @@
     var up = upside != null && upside >= 0;
     var accent = up ? 'var(--dv-green)' : 'var(--dv-clay)';
     els.push(el('text', { x: 0, y: 20, fontSize: 12, fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }, '현재가'));
-    els.push(el('text', { x: 0, y: 52, fontSize: 30, fill: 'var(--ink)', fontFamily: 'var(--font-mono)', fontWeight: 600 }, won(cur)));
+    els.push(el('text', { x: 0, y: 52, fontSize: 30, fill: 'var(--ink)', fontFamily: 'var(--font-mono)', fontWeight: 600 }, perShare(cur)));
     els.push(el('path', { d: 'M196 43 h44 m-9 -7 l9 7 l-9 7', fill: 'none', stroke: 'var(--ink-3)', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }));
     els.push(el('text', { x: 256, y: 20, fontSize: 12, fill: accent, fontFamily: 'var(--font-sans)' }, '펀더멘털 적정가' + verdictMarks(' · ')));
-    els.push(el('text', { x: 256, y: 52, fontSize: 30, fill: accent, fontFamily: 'var(--font-mono)', fontWeight: 600 }, won(avg)));
+    els.push(el('text', { x: 256, y: 52, fontSize: 30, fill: accent, fontFamily: 'var(--font-mono)', fontWeight: 600 }, perShare(avg)));
     if (upside != null) {
       els.push(el('rect', { x: 452, y: 24, width: 92, height: 34, rx: 17, fill: accent }));
       els.push(el('text', { x: 498, y: 46, fontSize: 16, fill: '#fff', fontFamily: 'var(--font-mono)', fontWeight: 600, textAnchor: 'middle' }, fmtSigned(upside)));
@@ -258,9 +258,9 @@
     var up = upside != null && upside >= 0;
     var accent = up ? 'var(--dv-green)' : 'var(--dv-clay)';
     els.push(el('text', { x: 0, y: 14, fontSize: 11, fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }, '현재가'));
-    els.push(el('text', { x: 0, y: 44, fontSize: 22, fill: 'var(--ink)', fontFamily: 'var(--font-mono)', fontWeight: 600 }, won(cur)));
+    els.push(el('text', { x: 0, y: 44, fontSize: 22, fill: 'var(--ink)', fontFamily: 'var(--font-mono)', fontWeight: 600 }, perShare(cur)));
     els.push(el('text', { x: 0, y: 84, fontSize: 11, fill: accent, fontFamily: 'var(--font-sans)' }, '펀더멘털 적정가' + verdictMarks(' · ')));
-    els.push(el('text', { x: 0, y: 114, fontSize: 22, fill: accent, fontFamily: 'var(--font-mono)', fontWeight: 600 }, won(avg)));
+    els.push(el('text', { x: 0, y: 114, fontSize: 22, fill: accent, fontFamily: 'var(--font-mono)', fontWeight: 600 }, perShare(avg)));
     if (upside != null) {
       els.push(el('rect', { x: W - 92, y: 14, width: 92, height: 32, rx: 16, fill: accent }));
       els.push(el('text', { x: W - 46, y: 35, fontSize: 15, fill: '#fff', fontFamily: 'var(--font-mono)', fontWeight: 600, textAnchor: 'middle' }, fmtSigned(upside)));
@@ -695,7 +695,7 @@
       b.addEventListener('click', function (e) {
         e.stopPropagation();
         var k = b.getAttribute('data-ex');
-        if (k && state.peerEx.indexOf(k) < 0) { state.peerEx.push(k); load(); }
+        if (k && state.peerEx.indexOf(k) < 0) { state.peerEx.push(k); state._pendingEdit = { list: 'peerEx', value: k }; load(); }
       });
     });
     var addBtn = tbl.querySelector('.peer-addbtn'), inp = tbl.querySelector('.peer-addinput');
@@ -704,12 +704,12 @@
       inp.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') {
           var v = inp.value.trim();
-          if (v && state.peerAdd.indexOf(v) < 0) { state.peerAdd.push(v); load(); }
+          if (v && state.peerAdd.indexOf(v) < 0) { state.peerAdd.push(v); state._pendingEdit = { list: 'peerAdd', value: v }; load(); }
         } else if (e.key === 'Escape') { inp.value = ''; inp.style.display = 'none'; }
       });
     }
     var rst = tbl.querySelector('.peer-reset');
-    if (rst) rst.addEventListener('click', function () { state.peerEx = []; state.peerAdd = []; load(); });
+    if (rst) rst.addEventListener('click', function () { state.peerEx = []; state.peerAdd = []; state._pendingEdit = null; load(); });
   }
 
   function wirePeerLinks() {
@@ -954,7 +954,6 @@
     // 판정 헤드라인 색은 공용 `VERDICT_INK`이 갖는다 — 판정은 색을 쓰지 않는다(R4).
     // 초록·클레이는 '숫자의 부호'(등락·수익률·괴리율) 전용이고, 판정은 우리가 내린
     // 판단이라 무채 잉크로만 쓴다. 방향은 문자와 눈금 위 위치가 말한다.
-    var gp = v.gap == null ? null : Math.max(-0.4, Math.min(0.4, v.gap));
     /* 괴리율(연속) → 눈금 위치. +괴리(상승여력)=왼쪽(저평가).
        **로그 공간에서 선형**이다 — 판정 문턱이 로그 대칭이라(ADR-0042) 여기서도 같은 자를
        써야 칸 경계와 마커가 어긋나지 않는다. 표시 범위는 문턱의 두 배로 잡아, 문턱이
@@ -963,24 +962,18 @@
        **그림으로 박아 둔 것**이라, 문턱이 바뀌자 막대만 옛 문턱을 계속 그렸다 —
        삼성전자가 '적정 수준'인데 눈금은 고평가 칸을 가리켰다. 그래서 숫자를 여기 적지 않고
        파이썬이 보낸 `verdict_threshold_log`로 그린다.
-       클램프도 없었다 — 괴리율이 크면 마커가 막대 밖으로 나갔다(gap +200%면 left:-150%). */
+       더 옛 코드는 클램프가 없어 괴리율이 크면 마커가 막대 밖으로 나갔다(gap +200%면 left:-150%).
+       그 뒤에는 반대로 **넘기기 전에** ±40%로 잘라서(옛 문턱 시절의 잔재) gap +200%인 저평가
+       종목의 마커가 '적정' 칸(40.6%)에 섰다. 이제 원래 값을 넘기고, 막대 안에 두는 2~98
+       클램프는 `gapToPos` 안에만 있다(stock-format.js — node 검사가 위치를 손계산과 대조한다). */
     var thrLog = (v.verdict_threshold_log != null && v.verdict_threshold_log > 0)
       ? v.verdict_threshold_log : 0.897;
     var zoneEdge = 25;                                  // 문턱이 놓이는 자리(%) — 좌 25 / 우 75
-    function gapToPos(g) {
-      if (g == null || !(g > -1)) return null;          // gap ≤ −1은 적정가 0 이하 — 정의되지 않는다
-      var lg = Math.log(1 + g);
-      var p = 50 - (lg / (thrLog * 2)) * 50;            // 문턱(±thrLog) → 25% / 75%
-      return Math.max(2, Math.min(98, p));              // 막대 밖으로 나가지 않게
-    }
-    var mpos = gapToPos(gp);
-    if (mpos == null) mpos = pos;
-    var gapAbs = v.gap == null ? null : Math.abs(v.gap * 100).toFixed(1);
-    var verdictLine = v.verdict === '적정 수준'
-      ? '현재가가 펀더멘털 적정가 범위 안에 있습니다.'
-      : (v.gap != null
-        ? '현재가가 펀더멘털 적정가보다 ' + gapAbs + '% ' + (v.gap > 0 ? '낮습니다 — 상승여력' : '높습니다 — 하락위험') + '.'
-        : '적정가를 계산하지 못했습니다.');
+    var mpos = FMT.gapToPos(v.gap, thrLog);
+    if (mpos == null) mpos = pos;                       // 판정도 없으면 null — 마커를 그리지 않는다
+    // 문장은 stock-format.js가 만든다 — 괴리율(현재가 기준)을 적정가 기준 문장으로 옮기고,
+    // '적정 수준'이면 현재가를 적정가 범위와 **실제로 견준다**.
+    var verdictLine = FMT.verdictLine(v, m.price);
     // 판정은 회사가 이미 낸 실적·자산으로만 낸다. ④ 컨센서스를 얹은 값은 판정을
     // 대신하지 않고 **바로 옆에** 선다 — 두 값의 차이가 "지금 주가가 정당화되려면 시장이
     // 기대하는 만큼의 실적 변화가 실제로 와야 하는 크기"라서, 붙여 놔야 읽힌다(ADR-0006).
@@ -988,14 +981,25 @@
     var consLine = '';
     if (v.fair_mid_consensus != null && v.consensus_premium != null) {
       var cflip = v.verdict_consensus && v.verdict_consensus !== v.verdict;
+      /* 이 차이를 "증권가가 보는 실적 전망분"이라고 부르지 않는다. ④는 `선행 EPS × 자기 과거
+         PER 중앙값`이라 차이에 **EPS 전망**과 **자기 과거 배수 대 회귀 배수의 차이**가 섞이고,
+         게다가 가중 종합끼리의 비라 둘로 깔끔하게 나눠지지도 않는다(운영 SK하이닉스: 선행
+         EPS 성장 +32%인데 차이 +180%). 그래서 분해하지 않고, 잰 재료(선행 EPS 성장률)가 있으면
+         참고로만 나란히 둔다 — 지어낸 분해보다 '섞여 있다'가 정직하다. */
+      var fwdMark = (METHOD_TAB[v.consensus_method || '선행 이익(컨센서스)'] || ['④'])[0];
+      var fwdG = Dstock.consensus && Dstock.consensus.implied_growth;
       consLine = '<div class="cons-callout">' +
         '<b>컨센서스까지 반영하면</b> 적정가 <b class="mono">' + fmtPrice(v.fair_mid_consensus) + '</b>' +
         ' (현재가 대비 ' + fmtSigned(v.gap_consensus) + (cflip ? ' · 판정 <b>' + esc(v.verdict_consensus) + '</b>' : ' · 판정 동일') + ')' +
         ' — 펀더멘털 대비 <b class="mono">' + fmtSigned(v.consensus_premium) + '</b>. ' +
-        '이 차이가 증권가가 보는 실적 전망분이며, <b>판정에는 넣지 않습니다</b>.</div>';
+        '이 차이는 ' + fwdMark + '를 얹었을 때의 차이로, 전망 EPS와 ' + fwdMark + '가 쓰는 자기 과거 PER이 함께 반영됩니다' +
+        (fwdG != null ? '(참고: 선행 EPS는 최근 12개월 대비 <b class="mono">' + fmtSigned(fwdG) + '</b>)' : '') +
+        '. <b>판정에는 넣지 않습니다</b>.</div>';
     }
-    // 이 도구가 얼마나 틀리는가 (ADR-0017). 판정 문턱은 ±10%인데 ①에 쓴 배수의 실측
-    // 오차는 그보다 훨씬 크다 — 그 사실을 헤드라인 바로 아래에서 말한다.
+    // 이 도구가 얼마나 틀리는가 (ADR-0017). ①에 쓴 배수의 실측 오차와 판정 문턱을 나란히
+    // 말한다 — 넓다/좁다는 손으로 적지 않고 문턱 로그값과 오차 로그값을 견줘 정한다
+    // (예전 문장 "판정 문턱은 ±10%라 오차보다 훨씬 좁습니다"는 문턱이 0.897로 넓어진 뒤
+    // 숫자도 방향도 틀린 채 남아 있었다).
     // **합성 오차를 만들지 않는다**: ①은 다리별 값의 중앙값이고 ②③⑤의 오차는 원리적으로
     // 못 재므로(ADR-0009), 잰 것만 늘어놓고 가장 나쁜 다리로 안전마진을 말한다.
     // 색은 쓰지 않는다(R4) — 세기는 진하기로만 말한다.
@@ -1027,7 +1031,8 @@
           meas.map(function (x) {
             return esc(x.label) + ' ±' + Math.round(x.up * 100) + '%';
           }).join(' · ') +
-          '입니다(전 종목 leave-one-out, ADR-0014). <b>판정 문턱은 ±10%</b>라 오차보다 훨씬 좁습니다.' +
+          '입니다(전 종목 leave-one-out, ADR-0014). ' +
+          FMT.thresholdLine(thrLog, meas.map(function (x) { return x.mae; })) +
           (unmeas.length ? ' ' + unmeasTxt + ' 다리의 오차는 측정된 적이 없습니다.' : '');
       } else {
         // 다리가 **전부** 미측정인 경우(미국 적자 기업의 PSR 단독 등). 여기서 침묵하면
@@ -1035,7 +1040,7 @@
         // 없다는 사실 자체를 밝힌다 — 오염된 값보다 '없음'이 정직하다(ADR-0011·0017).
         errBody = '<b>이 추정이 얼마나 틀리는가</b> — ①은 ' + unmeasTxt +
           ' 다리로만 섰고, 이 시장에서 그 오차는 <b>측정된 적이 없습니다.</b> 그래서 이 종목은 ' +
-          '①이 얼마나 틀리는지 말할 수 없고, 안전마진도 내지 않습니다. <b>판정 문턱은 ±10%</b>입니다.';
+          '①이 얼마나 틀리는지 말할 수 없고, 안전마진도 내지 않습니다. ' + FMT.thresholdLine(thrLog, []);
       }
       if (le.margin != null) {
         errBody += '<br>오차를 감안하고도 싸다고 말하려면 적정가 대비 <b class="mono">' +
@@ -1091,7 +1096,9 @@
         '뜻도 아닙니다 — 편차가 작다고 판정이 더 잘 맞지는 않았습니다(ADR-0043). ' +
         '④ 선행 이익은 판정에 넣지 않으므로 이 편차에도 들어가지 않습니다.';
     }
-    var evidence = [basisBody, errBody, widthBody, dispBody].filter(Boolean).join('<br/>');
+    // 다리 오차가 없는 경로(회귀 폴백)에서도 문턱은 말한다 — "괴리율 +120%인데 왜 적정?"의 답이다.
+    var thrBody = (!errBody && v.fair_mid != null) ? FMT.thresholdLine(thrLog, []) : '';
+    var evidence = [basisBody, errBody || thrBody, widthBody, dispBody].filter(Boolean).join('<br/>');
     var evidenceFold = evidence
       ? fold('근거 보기 — 이 판정이 무엇에 기대고, 얼마나 틀리는가', evidence) : '';
     // ── B (기본) ──
@@ -1124,7 +1131,7 @@
               '<span style="flex:' + zoneEdge + ';background:var(--dv-green);opacity:.82"></span>' +
               '<span style="flex:' + (100 - zoneEdge * 2) + ';background:var(--paper-3)"></span>' +
               '<span style="flex:' + zoneEdge + ';background:var(--dv-clay);opacity:.82"></span></div>' +
-            hdrMarker(mpos, '현재가') + '</div>' +
+            (mpos != null ? hdrMarker(mpos, '현재가') : '') + '</div>' +
           // 현재가 vs 적정가 vs 괴리율 — 수치 요약
           '<div style="margin-top:6px;display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:var(--ink-2)">' +
             '<span>현재가 <b style="font-family:' + mono + ';color:var(--ink)">' + fmtPrice(m.price) + '</b></span>' +
@@ -1132,7 +1139,7 @@
             '<span>괴리율 <b style="font-family:' + mono + ';color:' + gapCol + '">' + fmtSigned(v.gap) + '</b></span></div>' +
           consLine +
           evidenceFold +
-          '<div style="margin-top:8px;font-family:' + mono + ';font-size:10.5px;color:var(--ink-3)">기준 · 주가 ' + esc(m.asof || '—') + (finYear ? ' · 재무 FY' + esc(String(finYear)) : '') + (Dstock.computed_at ? ' · 계산 ' + esc(Dstock.computed_at) : '') + ' <span class="na" tabindex="0" data-tip="주가·지표는 표시된 거래일 종가 기준입니다. 결과는 서버에서 30분간 캐시되어 같은 종목 재조회는 즉시 뜹니다(AI 해설은 6시간).">ⓘ</span></div></div>',
+          '<div style="margin-top:8px;font-family:' + mono + ';font-size:10.5px;color:var(--ink-3)">기준 · 주가 ' + esc(m.asof || '—') + (finYear ? ' · 재무 FY' + esc(String(finYear)) : '') + (Dstock.computed_at ? ' · 계산 ' + esc(Dstock.computed_at) + (/KST/.test(Dstock.computed_at) ? '' : ' KST') : '') + ' <span class="na" tabindex="0" data-tip="주가·지표는 표시된 거래일 종가 기준입니다. 결과는 서버에서 30분간 캐시되어 같은 종목 재조회는 즉시 뜹니다(AI 해설은 6시간).">ⓘ</span></div></div>',
       '<button id="basketBtn" class="btn btn-primary btn-sm">＋ 포트폴리오에 담기</button><button class="btn btn-secondary btn-sm">관심종목</button>');
     var bb = $('basketBtn'); if (bb) bb.addEventListener('click', addToBasket);
   }
@@ -1265,7 +1272,7 @@
         // 접힘 안 첫 줄로 넣고, 계수 분해가 있으면 그 아래에 이어 붙인다(같은 질문의
         // 답이라 접힘을 둘로 나누지 않는다).
         var whyCell = fold('어떻게 나온 값인가', esc(e.note) + extra, 'inrow');
-        return '<div class="row" style="grid-template-columns:1.6fr 1.2fr 0.9fr 1.5fr">' + nameCell + '<span class="mono r" style="font-size:13.5px;color:var(--ink-2)">' + won(e.low) + '–' + won(e.high) + '</span><span class="mono r" style="font-size:13.5px">' + won(e.mid) + '</span><span>' + whyCell + '</span></div>';
+        return '<div class="row" style="grid-template-columns:1.6fr 1.2fr 0.9fr 1.5fr">' + nameCell + '<span class="mono r" style="font-size:13.5px;color:var(--ink-2)">' + perShare(e.low) + '–' + perShare(e.high) + '</span><span class="mono r" style="font-size:13.5px">' + perShare(e.mid) + '</span><span>' + whyCell + '</span></div>';
       }
       if (skipMap[name] != null) {
         // 건너뛴 방법도 번호 자리를 유지해 ①~④가 항상 순서대로 보이게 한다.
@@ -1288,14 +1295,14 @@
       + '가중치와 계산식은 아래 “계산식과 출처” 접힘에 있습니다.';
     var consTip = '판정에는 **넣지 않는** 참고값입니다. ④ 컨센서스 선행 이익까지 더해 본 것으로, '
       + '펀더멘털 값과의 차이가 곧 시장이 기대하는 실적 변화의 크기입니다.';
-    var total = '<div class="row total" style="grid-template-columns:1.6fr 1.2fr 0.9fr 1.5fr;border-bottom:none"><span style="font-size:13.5px;font-weight:700">펀더멘털 적정가 (' + verdictMarks('', ' ') + '가중평균) <span class="val-sub na" tabindex="0" data-tip="' + esc(totalTip.replace(/\*\*/g, '')) + '">— 판정 근거</span></span><span class="mono r" style="font-size:12.5px;color:var(--ink-2)">' + (v.fair_low != null && v.fair_high != null ? won(v.fair_low) + '–' + won(v.fair_high) : '') + '</span><span class="mono r" style="font-size:14px;font-weight:700">' + won(v.fair_mid) + '</span><span style="font-size:12px;font-weight:600;color:' + (v.gap >= 0 ? 'var(--dv-green)' : 'var(--dv-clay)') + '">현재가 대비 ' + fmtSigned(v.gap) + '</span></div>';
+    var total = '<div class="row total" style="grid-template-columns:1.6fr 1.2fr 0.9fr 1.5fr;border-bottom:none"><span style="font-size:13.5px;font-weight:700">펀더멘털 적정가 (' + verdictMarks('', ' ') + '가중평균) <span class="val-sub na" tabindex="0" data-tip="' + esc(totalTip.replace(/\*\*/g, '')) + '">— 판정 근거</span></span><span class="mono r" style="font-size:12.5px;color:var(--ink-2)">' + (v.fair_low != null && v.fair_high != null ? perShare(v.fair_low) + '–' + perShare(v.fair_high) : '') + '</span><span class="mono r" style="font-size:14px;font-weight:700">' + perShare(v.fair_mid) + '</span><span style="font-size:12px;font-weight:600;color:' + (v.gap >= 0 ? 'var(--dv-green)' : 'var(--dv-clay)') + '">현재가 대비 ' + fmtSigned(v.gap) + '</span></div>';
     // 컨센서스 반영 값은 같은 표 안, 종합 바로 아래 한 행으로 선다. 별도 탭·별도 카드로
     // 떼면 두 값을 나란히 볼 수 없고, 이 도구에서 읽을 거리가 가장 많은 것은 둘의 차이다.
     if (v.fair_mid_consensus != null) {
       total += '<div class="row val-consrow" style="grid-template-columns:1.6fr 1.2fr 0.9fr 1.5fr">' +
         '<span class="val-consname">컨센서스 반영 (④ 포함) <span class="val-sub na" tabindex="0" data-tip="' + esc(consTip.replace(/\*\*/g, '')) + '">— 병기</span></span>' +
-        '<span class="mono r" style="font-size:12.5px;color:var(--ink-3)">' + (v.fair_low_consensus != null && v.fair_high_consensus != null ? won(v.fair_low_consensus) + '–' + won(v.fair_high_consensus) : '') + '</span>' +
-        '<span class="mono r val-consval">' + won(v.fair_mid_consensus) + '</span>' +
+        '<span class="mono r" style="font-size:12.5px;color:var(--ink-3)">' + (v.fair_low_consensus != null && v.fair_high_consensus != null ? perShare(v.fair_low_consensus) + '–' + perShare(v.fair_high_consensus) : '') + '</span>' +
+        '<span class="mono r val-consval">' + perShare(v.fair_mid_consensus) + '</span>' +
         '<span class="val-consgap">현재가 대비 ' + fmtSigned(v.gap_consensus) +
         (v.consensus_premium != null ? ' · 펀더멘털 대비 ' + fmtSigned(v.consensus_premium) : '') + '</span></div>';
     }
@@ -1306,7 +1313,7 @@
     var sens = '';
     if (v.fair_mid_equal != null) {
       var flip = v.verdict_equal && v.verdict_equal !== v.verdict;
-      sens = '<b>민감도</b> · 판정 방법' + verdictMarks('(', ')') + '을 동일가중(단순평균)하면 적정가 <b class="mono">' + won(v.fair_mid_equal) + '</b> (현재가 대비 ' + fmtSigned(v.gap_equal) + ')' + (flip ? ' → 판정 <b>' + esc(v.verdict_equal) + '</b>로 <b>갈립니다</b>' : ' → 판정 동일') + '. 가중치는 순위 근거의 정성적 인코딩입니다.<br/>';
+      sens = '<b>민감도</b> · 판정 방법' + verdictMarks('(', ')') + '을 동일가중(단순평균)하면 적정가 <b class="mono">' + perShare(v.fair_mid_equal) + '</b> (현재가 대비 ' + fmtSigned(v.gap_equal) + ')' + (flip ? ' → 판정 <b>' + esc(v.verdict_equal) + '</b>로 <b>갈립니다</b>' : ' → 판정 동일') + '. 가중치는 순위 근거의 정성적 인코딩입니다.<br/>';
     }
     // 건너뛴 방법이 있으면 가중치가 재정규화됐음을 명시 — 각 행의 '가중 %'가 실제 적용값
     var renorm = (v.skipped || []).length && est.length
@@ -1412,7 +1419,7 @@
     if (!p || p.error) { $('priceTiles').innerHTML = '<div style="color:var(--ink-3);font-size:13px">주가 데이터를 불러오지 못했습니다.</div>'; $('priceChart').innerHTML = ''; return; }
     tiles($('priceTiles'), [
       ['현재가', fmtPrice(p.cur)],
-      ['52주 최고 / 최저', won(p.hi52) + ' <span style="color:var(--ink-3)">/</span> ' + won(p.lo52), '', { long: true }],
+      ['52주 최고 / 최저', perShare(p.hi52) + ' <span style="color:var(--ink-3)">/</span> ' + perShare(p.lo52), '', { long: true }],
       ['최근 1년 수익률', '<span style="color:' + (p.ret1y >= 0 ? 'var(--dv-positive)' : 'var(--dv-negative)') + '">' + fmtSigned(p.ret1y) + '</span>'], ['52주 밴드 내 위치', p.pos52 != null ? p.pos52.toFixed(0) + '%' : '—']
     ]);
     // 같은 블록 안에서 52주(실거래가)와 최근 1년 수익률(수정주가)이 다른 기준을 쓴다.
@@ -1513,13 +1520,21 @@
       gridHtml = '<div style="margin-top:22px"><div class="kick" style="margin-bottom:10px">민감도 — EPS 가정 × 멀티플</div>' + cells +
         '<div style="font-size:11.5px;color:var(--ink-3);margin-top:8px">셀 = 해당 가정의 이론 가격(위)과 현재가 대비 괴리율(아래). 초록 = 현재가보다 높음, 클레이 = 낮음. 테두리 셀이 기준 가정입니다.</div></div>';
     }
+    /* 출발점과 배수 폭은 서버가 실제로 고른 것으로 말한다(`s.eps_basis`·`s.multiple_basis`).
+       예전엔 "컨센서스 EPS"·"자기 과거 배수 폭"이 고정 문구였는데, 서버는 컨센서스가 없으면
+       TTM EPS를, 자기 밴드가 모자라면 피어 PER을 쓴다(scenario.py `_pick_eps`·`_pick_multiples`). */
+    var epsFwd = (s.eps_basis || '').indexOf('선행') >= 0;
+    var multTxt = (s.multiple_basis || '').indexOf('자기 과거') >= 0 ? '자기 과거 배수 폭'
+      : (s.multiple_basis || '').indexOf('피어') >= 0 ? '피어 PER 중앙값 주변 폭' : '배수 폭';
     var howto =
       '<div style="margin-top:18px;border:1px solid var(--line);border-radius:var(--radius-md);padding:14px 16px">' +
       '<div class="kick" style="margin-bottom:8px">어떻게 읽나</div>' +
       '<ul style="margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px">' +
-      '<li style="font-size:12.5px;color:var(--ink-2);line-height:1.65">이 표는 예측이 아니라 <b>가정 조합의 지도</b>입니다. 초록 칸이 많다 = 표에 깔린 가정 범위(EPS ±30% × 자기 과거 배수 폭) 안에서 이론 가격이 현재가보다 높은 조합이 많다는 뜻 — 현재가가 그 가정들 대비 낮게 거래된다는 신호이지 상승 보장이 아닙니다.</li>' +
+      '<li style="font-size:12.5px;color:var(--ink-2);line-height:1.65">이 표는 예측이 아니라 <b>가정 조합의 지도</b>입니다. 초록 칸이 많다 = 표에 깔린 가정 범위(EPS ±30% × ' + multTxt + ') 안에서 이론 가격이 현재가보다 높은 조합이 많다는 뜻 — 현재가가 그 가정들 대비 낮게 거래된다는 신호이지 상승 보장이 아닙니다.</li>' +
       '<li style="font-size:12.5px;color:var(--ink-2);line-height:1.65"><b>비관 케이스까지 플러스</b>면 가정이 다소 빗나가도 버티는 하방 완충(안전마진)이 있다고 읽고, <b>낙관에서만 플러스</b>면 수익이 낙관 가정의 실현에 의존한다고 읽습니다.</li>' +
-      '<li style="font-size:12.5px;color:var(--ink-2);line-height:1.65">출발점이 컨센서스 EPS라서 시장의 이익 전망 자체가 꺾이면 표 전체가 아래로 이동합니다. 멀티플 슬라이더는 위 케이스 카드에 적용되며, 민감도 표는 열 자체가 멀티플 축이라 고정입니다.</li>' +
+      '<li style="font-size:12.5px;color:var(--ink-2);line-height:1.65">' + (epsFwd
+        ? '출발점이 컨센서스 EPS라서 시장의 이익 전망 자체가 꺾이면 표 전체가 아래로 이동합니다.'
+        : '출발점은 컨센서스 전망이 아니라 지난 실적(' + esc(s.eps_basis || '기준 EPS') + ')입니다 — 앞으로의 이익이 지난 실적과 달라지면 표 전체가 그만큼 위아래로 이동합니다.') + ' 멀티플 슬라이더는 위 케이스 카드에 적용되며, 민감도 표는 열 자체가 멀티플 축이라 고정입니다.</li>' +
       '</ul><div id="scnRead" style="font-size:12.5px;color:var(--ink);margin-top:10px;line-height:1.6">' + readLine() + '</div></div>';
     body.innerHTML =
       '<div id="scnTiles" class="tile-strip">' + caseTiles() + '</div>' +
@@ -1581,7 +1596,7 @@
       group.forEach(function (it) {
         var tags = (it.tags || []).map(function (t) { var macro = cat === '거시'; return '<span style="font-family:var(--font-mono);font-size:10px;' + (macro ? 'color:var(--ink);border:1px solid var(--dv-navy)' : 'color:#fff;background:var(--dv-navy)') + ';border-radius:var(--radius-sm);padding:2px 6px;margin-left:4px">' + esc(t) + '</span>'; }).join('');
         var meta = [it.source, it.date].filter(Boolean).join(' · ');
-        html += '<a href="' + esc(it.link || '#') + '" target="_blank" rel="noopener" style="display:block;font-size:13.5px;margin-top:10px;line-height:1.5">' + esc(it.title) + tags + '</a><div style="font-size:11px;color:var(--ink-3);margin-top:2px">' + esc(meta) + '</div>';
+        html += '<a href="' + esc(safeUrl(it.link)) + '" target="_blank" rel="noopener" style="display:block;font-size:13.5px;margin-top:10px;line-height:1.5">' + esc(it.title) + tags + '</a><div style="font-size:11px;color:var(--ink-3);margin-top:2px">' + esc(meta) + '</div>';
       });
       html += '</div>';
     });
@@ -1796,16 +1811,18 @@
     var bulls = (Dstock.commentary || []).filter(function (c) { return c.kind === 'good'; }).slice(0, 4);
     var bears = (Dstock.commentary || []).filter(function (c) { return c.kind === 'bad' || c.kind === 'warn'; }).slice(0, 4);
     // 3등급이 된 뒤로는 손으로 분기할 것이 없다 — 등급 어휘를 그대로 쓴다(ADR-0042).
-    var stance = ['저평가 관찰', '적정 범위 관찰', '고평가 관찰'][vIdx(v.verdict)];
+    // 판정이 없으면 지어내지 않는다 — vIdx가 모르는 값에 null을 돌려준다(예전엔 '적정'으로 떨어졌다).
+    var vi = vIdx(v.verdict);
+    var stance = vi == null ? '판정 보류 — 데이터 부족' : ['저평가 관찰', '적정 범위 관찰', '고평가 관찰'][vi];
     var up = v.gap != null && v.gap >= 0;
-    var target = (v.fair_low != null && v.fair_high != null) ? won(v.fair_low) + '~' + won(v.fair_high) : '—';
+    var target = (v.fair_low != null && v.fair_high != null) ? perShare(v.fair_low) + '~' + perShare(v.fair_high) : '—';
     var upside = (v.fair_low != null && v.fair_high != null && m.price) ? fmtSigned(v.fair_low / m.price - 1) + '~' + fmtSigned(v.fair_high / m.price - 1) : '';
-    var stop = (p && p.lo52 != null) ? won(p.lo52) : '—';
+    var stop = (p && p.lo52 != null) ? perShare(p.lo52) : '—';
     function li(arr) { return arr.length ? arr.map(function (c) { return '<li>' + esc(c.text) + '</li>'; }).join('') : '<li>—</li>'; }
     $('aiContent').innerHTML =
       '<div style="background:var(--navy);color:var(--navy-ink);border-radius:var(--radius-md);padding:24px 24px">' +
         '<div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--navy-muted)">한 줄 관찰 · 규칙 기반</div>' +
-        '<div style="font-family:var(--font-display);font-weight:700;font-size:29px;letter-spacing:-0.01em;margin-top:8px">' + stance + ' — ' + esc(v.verdict) + ' · 괴리율 ' + fmtSigned(v.gap) + '</div>' +
+        '<div style="font-family:var(--font-display);font-weight:700;font-size:29px;letter-spacing:-0.01em;margin-top:8px">' + stance + (vi == null ? '' : ' — ' + esc(v.verdict)) + ' · 괴리율 ' + fmtSigned(v.gap) + '</div>' +
         '<div style="font-size:13px;color:var(--navy-ink);margin-top:10px;line-height:1.6">대시보드 산출 사실(적정가 범위·상승여력·업종 백분위·자본비용)을 근거로 한 스탠스입니다.' + (m.ai_available ? ' 아래 버튼으로 Gemini 서술형 종합 평가를 생성할 수 있어요.' : ' 서술형 AI 평가는 Gemini 키를 설정하면 생성됩니다.') + '</div>' +
         (m.ai_available ? '<button id="opBtn" class="btn btn-sm" style="margin-top:16px;background:var(--paper);color:var(--ink)">✦ 종합 투자평가 생성 (Gemini)</button>' : '') + '</div>' +
         '<div id="opOut"></div>' +
@@ -2173,7 +2190,7 @@
     if (!news.length) return etfSectionHead('01', '관련 뉴스', null, null) + '<div class="analysis-section-body"><span style="color:var(--ink-3)">최근 관련 뉴스를 가져오지 못했습니다.</span></div>';
     var list = news.map(function (n) {
       var cat = n.category ? '<span style="flex:none;font-size:10.5px;color:var(--dv-navy);border:1px solid var(--line);border-radius:var(--radius-pill);padding:2px 8px">' + esc(n.category) + '</span>' : '';
-      return '<a href="' + esc(n.link || '#') + '" target="_blank" rel="noopener" style="display:flex;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--line);color:inherit;text-decoration:none">' +
+      return '<a href="' + esc(safeUrl(n.link)) + '" target="_blank" rel="noopener" style="display:flex;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--line);color:inherit;text-decoration:none">' +
         cat + '<span style="flex:1;min-width:0"><span style="font-size:13.5px;color:var(--ink);line-height:1.5">' + esc(n.title) + '</span>' +
         '<div style="font-size:11px;color:var(--ink-3);margin-top:2px">' + esc(n.source || '') + (n.date ? ' · ' + esc(n.date) : '') + '</div></span></a>';
     }).join('');
@@ -2314,13 +2331,19 @@
       }).catch(function () {});
     }, 700);
   }
+  /* 분석 응답 → {ok, j}. 몸통이 JSON이 아니어도 `j.error`에 상태 코드를 담아 돌려준다. */
+  function readJson(r) {
+    return r.json().catch(function () {
+      return { error: '서버가 해석할 수 없는 응답을 보냈습니다(HTTP ' + r.status + ').' };
+    }).then(function (j) { return { ok: r.ok, j: j || {} }; });
+  }
   function load() {
     var seq = ++_reqSeq;
     // ETF는 재무제표·피어가 없어 별도 엔드포인트(3축 분석)로 — 주식 9탭 대신 ETF 뷰를 그린다
     if (state.kind === 'etf') {
       setStatus(true, "'" + state.query + "' ETF 분석 중…");
       fetch('api/analyze_etf?market=' + encodeURIComponent(state.market) + '&query=' + encodeURIComponent(state.query))
-        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(readJson)
         .then(function (res) {
           if (seq !== _reqSeq) return;
           if (!res.ok || res.j.error) { setStatus(true, res.j.error || 'ETF 분석에 실패했습니다.', true); return; }
@@ -2339,13 +2362,23 @@
     if (state.peerEx.length) url += '&exclude=' + encodeURIComponent(state.peerEx.join(','));
     if (state.peerAdd.length) url += '&add=' + encodeURIComponent(state.peerAdd.join(','));
     startProgress(seq);
-    fetch(url).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+    // 서버는 원천 장애에 503 + {"error": "…"}를 준다 — 상태와 상관없이 그 문구를 그대로 보인다.
+    // 몸통이 JSON이 아니면(프록시의 HTML 오류 페이지 등) '연결 실패'로 오해하지 않게 상태 코드를 말한다.
+    fetch(url).then(readJson)
       .then(function (res) {
         if (seq !== _reqSeq) return; // 최신 요청만 반영
         stopProgress();
         // kind 없이 들어온 링크가 사실 ETF였다면(서버가 kind:'etf'로 알려 줌) 오류 대신 ETF 분석으로.
         if (!res.ok && res.j && res.j.kind === 'etf') { state.kind = 'etf'; load(); return; }
-        if (!res.ok || res.j.error) { setStatus(true, res.j.error || '분석에 실패했습니다.', true); return; }
+        if (!res.ok || res.j.error) {
+          // 방금 넣은 피어 편집 때문에 실패했다면 그 편집을 되돌린다. 안 되돌리면 넘친 항목이
+          // 상태에 남아 이후 편집이 전부 같은 오류가 되고, 나갈 길이 '편집 초기화'뿐이다
+          // (서버는 피어 추가·제외 개수를 넘기면 400으로 이유를 말한다).
+          var pe = state._pendingEdit; state._pendingEdit = null;
+          if (pe && state[pe.list]) { var pi = state[pe.list].indexOf(pe.value); if (pi >= 0) state[pe.list].splice(pi, 1); }
+          setStatus(true, res.j.error || '분석에 실패했습니다.', true); return;
+        }
+        state._pendingEdit = null;
         Dstock = res.j; Detf = null; state.hover = null; renderAll(); setStatus(false);
       })
       .catch(function (e) { if (seq !== _reqSeq) return; stopProgress(); setStatus(true, '서버에 연결하지 못했습니다: ' + e.message, true); });

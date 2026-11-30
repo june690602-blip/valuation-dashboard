@@ -84,8 +84,20 @@ def _pick(fin, col: str, i: int) -> float | None:
     return _num(fin[col].iloc[-1 - i])
 
 
-def fscore(fin) -> dict | None:
+def fscore(fin, lever_not_increased: bool = False) -> dict | None:
     """(dict) F-Score. 신호가 `FSCORE_MIN_SIGNALS` 미만이면 **None**.
+
+    ``lever_not_increased``: 5번 ΔLEVER의 정의를 고른다. **기본값(False)이 현행이고
+    ADR-0034가 채점한 정의다** — 바꾸면 그 ADR의 숫자와 코드가 어긋난다.
+
+    - False (현행 · Piotroski 2000 문구 그대로): 차입비율이 **줄었으면** 1점
+      (*"equal to one if the firm's leverage ratio fell"*). 두 해 모두 무차입(0 → 0)이면
+      줄지 않았으므로 **0점** — 다른 신호가 다 좋아도 최대 8/9점이다.
+    - True (선택 · '늘지 않았으면 1점'): 차입비율이 그대로이거나 줄면 1점. 무차입 기업이
+      0 → 0으로 1점을 받는다. 차입이 늘면 두 정의 모두 0점이다.
+
+    두 정의가 갈리는 것은 차입비율이 **정확히 같은** 해뿐이고, 실제로는 거의 무차입(0 → 0)
+    기업에서만 생긴다.
 
     ``fin``: `FIN_COLUMNS` 규격의 재무 프레임(index=회계연도, **과거→최신**).
     **시점 통제는 호출부의 몫이다** — 이 함수는 넘겨받은 프레임의 마지막 행을 t로 본다.
@@ -133,7 +145,11 @@ def fscore(fin) -> dict | None:
     # 단기차입 비중이 큰 회사에서 부호가 달라질 수 있다(B1 개정 4 근사 1).
     lever = _ratio(_pick(fin, "total_debt", 0), a_beg)
     lever_prev = _ratio(_pick(fin, "total_debt", 1), a_beg_prev)
-    sig["DELTA_LEVER"] = _rose(lever_prev, lever)   # **줄어야** 1점 — 인자 순서가 뒤집혀 있다
+    if lever_not_increased:
+        sig["DELTA_LEVER"] = None if (lever is None or lever_prev is None) \
+            else int(lever <= lever_prev)            # 늘지 않았으면 1점(선택 정의)
+    else:
+        sig["DELTA_LEVER"] = _rose(lever_prev, lever)   # **줄어야** 1점 — 인자 순서가 뒤집혀 있다
 
     liq = _ratio(_pick(fin, "current_assets", 0), _pick(fin, "current_liabilities", 0))
     liq_prev = _ratio(_pick(fin, "current_assets", 1), _pick(fin, "current_liabilities", 1))

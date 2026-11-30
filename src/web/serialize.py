@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import threading
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -63,6 +63,37 @@ ETF_COUNTRY_LABELS = {
     "IN": "인도", "VN": "베트남", "GB": "영국", "DE": "독일", "FR": "프랑스",
     "CA": "캐나다", "BR": "브라질", "MISC": "기타 국가",
 }
+
+# 분석 파이프라인 메모(`_pipeline`)의 수명 — 서버의 응답 캐시(`server._TTL`)와 같은 30분.
+# 이게 없어서 운영의 삼성전자가 두 달 넘게 기동 예열 때의 9월 23일 주가로 나갔다
+# (서버 캐시가 만료돼도 다시 계산할 때 이 메모가 옛 `d`를 꺼냈다 — 2026-11 감사).
+# 시세 쪽은 30분으로 잡아도 원천을 더 두드리지 않는다: 아래층 `file_cache`가 시세를
+# 1시간(`base.PRICE_TTL_HOURS`), DART·네이버·피어 info를 12시간~7일 들고 있어서 메모가
+# 만료돼 다시 돌아도 그쪽은 파일 캐시 적중이다.
+# ⚠ **전부는 아니다** — yfinance 재무제표·TTM(`extract_financials`·`extract_ttm`)과
+# 자기 종목 `yf.Ticker(...).info`는 `file_cache`를 지나지 않아, 메모가 만료된 뒤 그 종목을
+# 다시 계산할 때마다 새로 받는다(조회되는 종목당 30분에 한 벌). 예전엔 만료가 없어 그
+# 호출이 기동 뒤 한 번뿐이었고, 그 대가가 두 달 낡은 주가였다.
+# ⚠ 화면이 30분 안의 시세라는 뜻도 아니다 — 최악은 '메모 30분 + 시세 파일 캐시 1시간'이다.
+# server.py에 같은 30분이 따로 있으므로 바꿀 때 둘 다.
+PIPELINE_TTL_SEC = 1800
+
+# 주가 기준일이 오늘보다 이 달력일 수를 **넘게** 늦으면 경고한다. 설·추석 연휴(주말 포함
+# 최장 5~6일)를 넘기면서 조용해야 하므로 7일. 아래층 `file_cache`는 원천이 실패하면
+# 만료된 시세를 **기한 없이** 돌려주므로(stale-if-error), 메모 TTL만으로는 낡은 시세가
+# 화면에 나가는 것을 막지 못한다 — 막지 못하면 적어도 말은 해야 한다.
+STALE_PRICE_DAYS = 7
+
+# 화면에 찍는 시각의 시간대. 운영(Render)은 UTC 서버라 `datetime.now()`가 한국 사용자에게
+# 9시간 어긋난 '계산 시각'을 보였다. 한국은 일광절약시간이 없어 고정 +9와 같으므로,
+# tzdata가 없는 환경(윈도우 등)에서는 고정 오프셋으로 물러선다.
+try:
+    from zoneinfo import ZoneInfo
+    KST = ZoneInfo("Asia/Seoul")
+except Exception:  # noqa: BLE001 — ZoneInfoNotFoundError·ImportError 모두
+    KST = timezone(timedelta(hours=9), "KST")
+
+MARKETS = ("KR", "US")
 
 
 # ── 숫자·시리즈 정리 ────────────────────────────────────────────────
@@ -151,19 +182,69 @@ def suggest(market: str, q: str, limit: int = 8) -> list[dict]:
         return []
 
 
+def _normalize_market(market, default: str = "KR") -> str:
+    """시장 값을 `KR`·`US`로 정규화한다. 비어 있으면 `default`, 그 밖은 `ValueError`.
+
+    예전엔 `KR`이 아닌 값이 **전부 미국 경로**로 갔다 — `"jp"`도, 꼬리 공백이 붙은
+    `"KR "`도. 서버가 `ValueError`를 400(입력 오류)으로 바꾸므로 수집 전에 거절한다.
+    """
+    m = str(market or "").strip().upper() or default
+    if m not in MARKETS:
+        raise ValueError("시장(market)은 KR 또는 US여야 합니다.")
+    return m
+
+
+def _now_kst() -> datetime:
+    """지금 한국 시각(시간대 포함). 화면의 '계산 시각'과 '오늘'이 이 시계를 쓴다."""
+    return datetime.now(KST)
+
+
+def _stale_price_warning(asof, today: date | None = None) -> str | None:
+    """주가 기준일이 `STALE_PRICE_DAYS`를 넘게 늦으면 경고 한 줄, 아니면 None.
+
+    `asof`를 해석하지 못하면 조용히 None — 진단 문구가 분석을 죽이면 안 된다.
+    """
+    try:
+        asof_day = date.fromisoformat(str(asof)[:10])
+    except (TypeError, ValueError):
+        return None
+    today = today or _now_kst().date()
+    age = (today - asof_day).days
+    if age <= STALE_PRICE_DAYS:
+        return None
+    return (f"주가 기준일이 {asof_day.isoformat()}입니다({age}일 전) — 원천이 응답하지 않아 "
+            "낡은 시세로 계산했을 수 있습니다.")
+
+
+def _quality_warnings(warnings, asof, today: date | None = None) -> list:
+    """화면의 '데이터 품질 경고' 목록. 피어·재무 출처 안내는 다른 자리에서 말하므로 뺀다.
+
+    ⚠ **순서는 계약이다**(CLAUDE.md) — 낡은 주가 경고는 기존 것들 **뒤에** 붙인다.
+    """
+    out = [w for w in warnings if not w.startswith(("피어 기준", "재무제표:"))]
+    stale = _stale_price_warning(asof, today)
+    if stale:
+        out.append(stale)
+    return out
+
+
 def _defaults(market: str):
     """시장별 기본 R_f·MRP (analyze·AI 헬퍼가 같은 값을 써야 파이프라인 캐시가 적중)."""
     market = (market or "KR").upper()
     return (0.035 if market == "KR" else 0.045, 0.06 if market == "KR" else 0.05)
 
 
-@single_flight_memo(maxsize=8)
+@single_flight_memo(maxsize=8, ttl_sec=PIPELINE_TTL_SEC)
 def _pipeline(market: str, query: str, peer_count: int, rf: float, mrp: float,
               exclude: tuple = (), extra: tuple = ()):
     """load → indicators → scores → capital_cost → valuation. 순수 파이프라인(캐시).
 
     analyze()와 AI 헬퍼(ai_news·ai_opinion)가 공유 — 분석 직후 AI 버튼은 캐시 적중으로 빠르다.
     exclude/extra(피어 사용자 편집)는 정렬된 튜플로 받아 캐시 키에 포함된다.
+
+    **결과는 `PIPELINE_TTL_SEC`(30분) 뒤 만료된다.** 수집한 시세가 담겨 있어서다 — 만료가
+    없던 때 운영의 삼성전자가 두 달 넘게 기동 예열 때의 주가로 나갔다(2026-11 감사).
+    적중해도 수명은 늘지 않는다(`single_flight_memo` 참고).
 
     **`lru_cache`가 아닌 이유**(ADR-0047): lru_cache는 호출 **중에** 락을 잡지 않아,
     같은 종목을 두 사람이 동시에 조회하면 둘 다 miss를 보고 **둘 다** 수집을 돌린다.
@@ -552,7 +633,7 @@ def _signal_timeline(bt, d) -> dict | None:
         "discount": [num(v) for v in disc.reindex(idx).values],
         "price": [num(v) for v in px.reindex(idx).values],
         "fair": [num(v) for v in fair.reindex(idx).values],
-        # 판정(①②③)과 이 신호(②+③)가 같은 종목에 반대를 말할 수 있다 — 화면이 그 대비를
+        # 판정(①③⑤)과 이 신호(②+③)가 같은 종목에 반대를 말할 수 있다 — 화면이 그 대비를
         # 보여주려면 '지금 이 신호가 뭐라고 하는가'를 숫자로 들고 있어야 한다.
         "latest_discount": num(disc.iloc[-1]),
         "latest_price": num(px.iloc[-1]),
@@ -791,7 +872,7 @@ def analyze(market: str, query: str, peer_count: int = 9,
 
     exclude/extra: 피어 사용자 편집(콤마 구분 이름·코드). 파이프라인 캐시 키에 포함.
     """
-    market = (market or "KR").upper()
+    market = _normalize_market(market)
     drf, dmrp = _defaults(market)
     rf = drf if rf is None else rf
     mrp = dmrp if mrp is None else mrp
@@ -821,8 +902,9 @@ def analyze(market: str, query: str, peer_count: int = 9,
         with _PROGRESS_LOCK:
             _PROGRESS.pop(pkey, None)
 
-    asof = d.prices.index[-1].strftime("%Y-%m-%d") if len(d.prices) else datetime.now().strftime("%Y-%m-%d")
-    quality = [w for w in d.warnings if not w.startswith(("피어 기준", "재무제표:"))]
+    now = _now_kst()
+    asof = d.prices.index[-1].strftime("%Y-%m-%d") if len(d.prices) else now.strftime("%Y-%m-%d")
+    quality = _quality_warnings(d.warnings, asof, now.date())
 
     # 해설은 한 번만 만들고, 판정↔근거 충돌 판단에 같은 목록을 쓴다(두 번 만들면 갈릴 수 있다).
     _commentary = build_commentary(d, ind, scores, cc, val)
@@ -843,7 +925,8 @@ def analyze(market: str, query: str, peer_count: int = 9,
             "ai_available": _ai_available(),
         },
         "warnings": quality,
-        "computed_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        # 한국 시각(KST)이다 — 운영 서버는 UTC라 `datetime.now()`면 9시간 어긋난다.
+        "computed_at": now.strftime("%Y-%m-%d %H:%M"),
         "verdict": {
             "verdict": val.verdict, "gap": num(val.gap),
             # ⚠ `confidence`·`confidence_spread`·`confidence_cap`은 **내려보내지 않는다**
@@ -868,7 +951,8 @@ def analyze(market: str, query: str, peer_count: int = 9,
                                  else v)
                              for k, v in (val.weight_range or {}).items()},
             "weights": {k: num(v) for k, v in (val.weights or {}).items()},
-            # 컨센서스 반영 종합(①②③④) — 판정에는 쓰지 않고 화면에 나란히 세우는 값(ADR-0006).
+            # 컨센서스 반영 종합(①③⑤에 ④를 얹은 것) — 판정에는 쓰지 않고 화면에 나란히
+            # 세우는 값(ADR-0006 · ②는 ADR-0035로 빠졌다).
             "fair_low_consensus": num(val.fair_low_consensus),
             "fair_mid_consensus": num(val.fair_mid_consensus),
             "fair_high_consensus": num(val.fair_high_consensus),
@@ -884,7 +968,9 @@ def analyze(market: str, query: str, peer_count: int = 9,
             "intrinsic_share": num(val.intrinsic_share),
             "relative_share": num(val.relative_share),
             # ①에 쓰인 다리들의 실측 오차와 안전마진 문턱(ADR-0017). 합성하지 않고
-            # 잰 것만 넘긴다 — 화면이 '판정 문턱(±10%)이 오차보다 좁다'를 말할 근거다.
+            # 잰 것만 넘긴다 — 화면이 판정 문턱(로그 ±0.897 · ADR-0042)과 실측 오차를
+            # 견줄 근거다. 문턱은 이제 다리 오차(`warranted.LEG_MAE`)보다 **넓거나 같다**
+            # (KR PSR 0.897이 같고 나머지는 더 작다 — 옛 ±10%일 때는 좁았다).
             "leg_error": {
                 "measured": [{"label": m["label"], "mae": num(m["mae"]),
                               "up": num(m["up"]), "down": num(m["down"])}
@@ -1109,7 +1195,7 @@ def analyze_etf(market: str, query: str) -> dict:
     (src/analysis/etf.py 참고). 시장 차이는 수집기가 흡수하므로 아래 조립은 공통이고,
     출처 표기와 추적오차 설명만 시장에 따라 갈린다(한국은 공시값, 미국은 추정치).
     """
-    market = (market or "US").upper()
+    market = _normalize_market(market, default="US")
     query = (query or "").strip()
     if not query:
         return {"error": "ETF 티커를 입력하세요."}
@@ -1204,7 +1290,7 @@ def analyze_etf(market: str, query: str) -> dict:
 def ai_news(market: str, query: str, peer_count: int = 9) -> dict:
     """최근 헤드라인을 Gemini가 감성·핵심이슈·촉매·리스크로 분석한 마크다운."""
     from src.analysis.ai_analysis import analyze_news
-    market = (market or "KR").upper()
+    market = _normalize_market(market)
     rf, mrp = _defaults(market)
     d, _ind, _scores, _cc, _val = _pipeline(market, query.strip(), peer_count, rf, mrp)
     items = _gather_news_items(d)
@@ -1214,7 +1300,7 @@ def ai_news(market: str, query: str, peer_count: int = 9) -> dict:
 def ai_opinion(market: str, query: str, peer_count: int = 9) -> dict:
     """대시보드 산출 사실을 근거로 한 Gemini 종합 투자평가 마크다운."""
     from src.analysis.ai_analysis import build_opinion_context, investment_opinion
-    market = (market or "KR").upper()
+    market = _normalize_market(market)
     rf, mrp = _defaults(market)
     d, ind, scores, cc, val = _pipeline(market, query.strip(), peer_count, rf, mrp)
     ctx = build_opinion_context(d, ind, val, cc, scores, news_summary="", risk_profile=None)

@@ -256,15 +256,23 @@
     $('deepLinks').innerHTML = btns.join('') || '<span class="note">추적 ID를 설정하면 딥링크가 나타납니다.</span>';
   }
 
+  var TOKEN_KEY = 'vd_admin_token';
+
   function load() {
     var token = $('tokenInput').value.trim();
     if (!token) { $('gateMsg').textContent = '토큰을 입력하세요.'; return; }
     $('gateMsg').textContent = '불러오는 중…';
-    fetch('api/admin/stats?token=' + encodeURIComponent(token))
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+    // 토큰은 헤더로만 보낸다 — 주소(?token=)에 실으면 서버·프록시 로그와 브라우저 기록에 남는다.
+    fetch('api/admin/stats', { headers: { 'X-Admin-Token': token } })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
       .then(function (res) {
-        if (!res.ok || res.j.error) { $('gateMsg').innerHTML = '<span style="color:var(--danger)">' + esc(res.j.error || '불러오기 실패') + '</span>'; return; }
-        localStorage.setItem('vd_admin_token', token);
+        if (!res.ok || res.j.error) {
+          // 틀린 토큰을 들고 있으면 새로고침마다 자동 재시도가 실패 횟수를 쌓는다 — 버린다.
+          if (res.status === 401) { try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* 저장소 불가 */ } }
+          $('gateMsg').innerHTML = '<span style="color:var(--danger)">' + esc(res.j.error || '불러오기 실패') + '</span>';
+          return;
+        }
+        try { sessionStorage.setItem(TOKEN_KEY, token); } catch (e) { /* 저장소 불가 — 매번 입력 */ }
         $('gateMsg').textContent = '';
         $('gate').style.display = 'none';
         $('dash').style.display = '';
@@ -277,7 +285,10 @@
   $('loadBtn').addEventListener('click', load);
   $('tokenInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
   $('refreshBtn').addEventListener('click', load);
-  var saved = localStorage.getItem('vd_admin_token');
+  // 예전에는 localStorage에 무기한 남겼다 — 탭을 닫으면 사라지는 sessionStorage로 낮추고 옛 값은 지운다.
+  try { localStorage.removeItem('vd_admin_token'); } catch (e) { /* 저장소 불가 */ }
+  var saved = null;
+  try { saved = sessionStorage.getItem(TOKEN_KEY); } catch (e) { /* 저장소 불가 */ }
   if (saved) { $('tokenInput').value = saved; load(); }
 })();
 </script>
