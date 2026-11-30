@@ -108,12 +108,159 @@ class KrListingCacheGuardTests(unittest.TestCase):
 
     def test_accepts_listing_with_mostly_filled_sector(self):
         sectors = ["제조업"] * 1440 + [None] * 60      # 96% — 실측 커버리지
-        df = pd.DataFrame({"Code": [f"{i:06d}" for i in range(1500)], "Sector": sectors})
+        df = pd.DataFrame({"Code": [f"{i:06d}" for i in range(1500)], "Sector": sectors,
+                           "Marcap": [1_000.0] * 1500})
         self.assertTrue(U._kr_listing_usable(df))
 
     def test_rejects_suspiciously_short_listing(self):
-        df = pd.DataFrame({"Code": ["005930"], "Sector": ["제조업"]})
+        df = pd.DataFrame({"Code": ["005930"], "Sector": ["제조업"], "Marcap": [1_000.0]})
         self.assertFalse(U._kr_listing_usable(df))
+
+    def test_rejects_listing_without_marcap(self):
+        """업종이 멀쩡해도 시총이 비면 거부한다 — 2026-11-28부터 계수가 이것으로 0행이었다."""
+        df = pd.DataFrame({"Code": [f"{i:06d}" for i in range(1500)],
+                           "Sector": ["제조업"] * 1500, "Marcap": [float("nan")] * 1500})
+        self.assertFalse(U._kr_listing_usable(df))
+
+
+# ── 시총이 빈 상장목록 (2026-11-28 장애) ─────────────────────────────────────
+# 원천(fdr 캐시 저장소)이 '아직 시세가 없는 날'의 파일에 값 대신 `-`를 넣기 시작했다.
+# 업종은 멀쩡한데 `Marcap`이 전부 NaN · `Close`가 "-"라, 계수 빌드의 `Marcap > 0`에서
+# 0행이 됐고(9회 연속 빨간불) 런타임 피어 선정의 규모 근접도 함께 죽었다.
+
+def _blank_marcap_frame():
+    """원천이 실제로 낸 모양 — 종목·주식수는 있고 시세 칸만 빈다."""
+    return pd.DataFrame({"Code": ["005930", "000660"], "Name": ["삼성전자", "SK하이닉스"],
+                         "Market": ["KOSPI", "KOSPI"], "Marcap": [float("nan")] * 2,
+                         "Stocks": [5_846_278_608, 728_002_365], "Close": ["-", "-"]})
+
+
+def _dated_frame():
+    """날짜별 CSV를 `index_col=0, dtype={"Code": str}`로 읽은 모양."""
+    return pd.DataFrame({"Code": ["005930", "000660"], "Name": ["삼성전자", "SK하이닉스"],
+                         "Market": ["KOSPI", "KOSPI"],
+                         "Marcap": [1_043_560_731_528_000, 781_719_796_858_000],
+                         "Stocks": [5_846_278_608, 728_002_365], "Close": [178_500, 1_106_000]})
+
+
+class MarcapUsableTests(unittest.TestCase):
+    def test_all_nan_is_not_usable(self):
+        self.assertFalse(U._marcap_usable(_blank_marcap_frame()))
+
+    def test_filled_is_usable(self):
+        self.assertTrue(U._marcap_usable(_dated_frame()))
+
+    def test_dash_strings_count_as_missing(self):
+        df = _dated_frame().assign(Marcap=["-", "-"])
+        self.assertFalse(U._marcap_usable(df))
+
+    def test_missing_column_is_not_usable(self):
+        self.assertFalse(U._marcap_usable(_dated_frame().drop(columns="Marcap")))
+
+
+class KrxListingRecentTests(unittest.TestCase):
+    def test_skips_blank_days_and_uses_the_latest_with_marcap(self):
+        """오늘·어제·그제(주말)가 비어 있으면 건너뛰고 그 앞 날짜를 쓴다."""
+        asked = []
+
+        def fake_read_csv(url, **kw):
+            asked.append(url)
+            return _blank_marcap_frame() if len(asked) <= 3 else _dated_frame()
+
+        with patch.object(U.pd, "read_csv", side_effect=fake_read_csv), \
+             patch("builtins.print") as say:
+            got = U._krx_listing_recent()
+
+        self.assertIsNotNone(got)
+        self.assertTrue(U._marcap_usable(got))
+        self.assertEqual(len(asked), 4)
+        used = (date.today() - timedelta(days=3)).isoformat()
+        self.assertIn(used, asked[-1])
+        said = " ".join(str(c.args[0]) for c in say.call_args_list if c.args)
+        self.assertIn(used, said, "어느 날짜 것을 쓰는지 남겨야 한다")
+
+    def test_reads_code_as_string(self):
+        """앞자리 0이 살아야 한다 — 005930이 5930이 되면 조인이 전부 빗나간다."""
+        seen = {}
+
+        def fake_read_csv(url, **kw):
+            seen.update(kw)
+            return _dated_frame()
+
+        with patch.object(U.pd, "read_csv", side_effect=fake_read_csv), \
+             patch("builtins.print"):
+            U._krx_listing_recent()
+        self.assertEqual(seen.get("dtype", {}).get("Code"), str)
+
+    def test_missing_files_are_skipped_too(self):
+        calls = []
+
+        def fake_read_csv(url, **kw):
+            calls.append(url)
+            if len(calls) == 1:
+                raise OSError("HTTP Error 404: Not Found")
+            return _dated_frame()
+
+        with patch.object(U.pd, "read_csv", side_effect=fake_read_csv), \
+             patch("builtins.print"):
+            self.assertIsNotNone(U._krx_listing_recent())
+        self.assertEqual(len(calls), 2)
+
+    def test_gives_up_after_the_window(self):
+        with patch.object(U.pd, "read_csv", return_value=_blank_marcap_frame()) as m:
+            self.assertIsNone(U._krx_listing_recent())
+        self.assertEqual(m.call_count, U.KRX_LISTING_LOOKBACK_DAYS)
+
+    def test_window_is_short_because_marcap_moves_daily(self):
+        """시총은 업종과 달리 날마다 바뀐다 — 업종의 45일을 그대로 쓰면 안 된다."""
+        self.assertLess(U.KRX_LISTING_LOOKBACK_DAYS, U.KRX_DESC_LOOKBACK_DAYS)
+        self.assertGreaterEqual(U.KRX_LISTING_LOOKBACK_DAYS, 7, "연휴는 넘겨야 한다")
+
+
+class KrListingMarcapFallbackTests(unittest.TestCase):
+    def _fake_fdr(self, base):
+        def listing(market):
+            if market == "KRX":
+                return base
+            return _desc_frame()
+        return listing
+
+    def test_blank_marcap_is_replaced_by_a_recent_day(self):
+        with patch("FinanceDataReader.StockListing",
+                   side_effect=self._fake_fdr(_blank_marcap_frame())), \
+             patch.object(U, "_krx_listing_recent", return_value=_dated_frame()):
+            out = U.get_kr_listing.__wrapped__()
+
+        self.assertTrue((out["Marcap"] > 0).all())
+        sam = out[out["Code"] == "005930"].iloc[0]
+        self.assertEqual(sam["Close"], 178_500, "시총·종가는 같은 날 것이어야 한다")
+        self.assertEqual(sam["Sector"], "전자부품 제조업", "업종은 그대로 붙어야 한다")
+
+    def test_says_so_when_no_recent_day_has_marcap(self):
+        """창 안에 쓸 파일이 없으면 원래 목록으로 가되 **말한다**."""
+        with patch("FinanceDataReader.StockListing",
+                   side_effect=self._fake_fdr(_blank_marcap_frame())), \
+             patch.object(U, "_krx_listing_recent", return_value=None), \
+             patch("builtins.print") as say:
+            out = U.get_kr_listing.__wrapped__()
+
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out["Marcap"].isna().all())
+        said = " ".join(str(c.args[0]) for c in say.call_args_list if c.args)
+        self.assertIn("시총", said)
+
+    def test_a_healthy_listing_never_walks_back(self):
+        """정상 목록이면 날짜별 파일을 한 번도 요청하지 않는다."""
+        with patch("FinanceDataReader.StockListing",
+                   side_effect=self._fake_fdr(_base_frame())), \
+             patch.object(U, "_krx_listing_recent") as fb, \
+             patch.object(U.pd, "read_csv") as rc:
+            out = U.get_kr_listing.__wrapped__()
+
+        fb.assert_not_called()
+        rc.assert_not_called()
+        self.assertEqual(out["Marcap"].tolist(), [1_000, 900])
+        self.assertEqual(out["Close"].tolist(), [100, 90])
 
 
 if __name__ == "__main__":

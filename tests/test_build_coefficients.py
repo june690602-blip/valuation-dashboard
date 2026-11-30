@@ -243,6 +243,69 @@ class KrxListingRetryTests(unittest.TestCase):
         self.assertIsNotNone(ctx.exception.__cause__, "원 예외를 보존해야 한다")
 
 
+class KrPoolFunnelTests(unittest.TestCase):
+    """KR 표본이 비면 **어느 필터에서 죽었는지** 로그가 말한다.
+
+    9월(업종 NaN)에도 11월(시총 NaN)에도 로그에는 "스냅숏 0행"뿐이라 원인을 따로
+    조사해야 했다. 필터 단계별 생존 수 한 줄이면 로그만 보고 가를 수 있다.
+    """
+
+    def setUp(self):
+        self.mod = _load()
+
+    def _listing(self, marcap):
+        import pandas as pd
+        return pd.DataFrame({"Code": ["005930", "005935", "000660"],
+                             "is_common": [True, False, True],
+                             "Sector": ["전자", "전자", None],
+                             "Marcap": marcap})
+
+    def test_the_funnel_counts_each_filter_cumulatively(self):
+        line = self.mod._kr_pool_funnel(self._listing([1.0, 1.0, 1.0]))
+        self.assertIn("전체 3", line)
+        self.assertIn("보통주 2", line)
+        self.assertIn("업종 있음 1", line)
+        self.assertIn("시총>0 1", line)
+
+    def test_blank_marcap_shows_up_as_the_last_step_dying(self):
+        line = self.mod._kr_pool_funnel(self._listing(["-", "-", "-"]))
+        self.assertIn("업종 있음 1", line)
+        self.assertIn("시총>0 0", line)
+
+    def test_an_empty_kr_snapshot_prints_the_funnel(self):
+        import pandas as pd
+
+        from src.data import universe, universe_multiples as um
+
+        with patch.object(um, "collect_kr", return_value=pd.DataFrame()), \
+             patch.object(um, "build_coefficients", return_value={}), \
+             patch.object(universe, "get_kr_listing",
+                          return_value=self._listing([float("nan")] * 3)), \
+             patch("builtins.print") as say:
+            coef, rows = self.mod.build("KR")
+
+        self.assertIsNone(coef)
+        self.assertEqual(rows, 0)
+        said = [str(c.args[0]) for c in say.call_args_list if c.args]
+        self.assertTrue(any("시총>0 0" in s for s in said), said)
+        self.assertTrue(any("스냅숏 0행" in s for s in said), "기존 메시지가 사라졌다")
+
+    def test_a_healthy_kr_snapshot_does_not_touch_the_listing_again(self):
+        import pandas as pd
+
+        from src.data import universe, universe_multiples as um
+
+        snap = pd.DataFrame({"code": [f"{i:06d}" for i in range(2688)]})
+        with patch.object(um, "collect_kr", return_value=snap), \
+             patch.object(um, "build_coefficients", return_value=COEF), \
+             patch.object(um, "_coefficients_usable", return_value=True), \
+             patch.object(universe, "get_kr_listing") as lst:
+            coef, rows = self.mod.build("KR")
+
+        lst.assert_not_called()
+        self.assertEqual(rows, 2688)
+
+
 class MarketOrderTests(_ScriptCase):
     """**US가 먼저 돌아야 한다** — 알파벳순으로 되돌리면 미국이 다시 전멸한다.
 
