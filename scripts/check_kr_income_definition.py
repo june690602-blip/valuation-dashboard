@@ -1,5 +1,11 @@
 """순이익·주당 분모의 정의를 고치면 적정가와 판정이 얼마나 움직이나.
 
+⚠ **이것은 ADR-0057 '이전' 코드를 재는 도구다 — 지금 코드에서 돌리면 뜻이 달라진다.**
+측정 문서의 표는 커밋 `d887600`(정의를 바꾸기 직전)에서 낸 것이다. 그 뒤 `src/`가 이
+스크립트가 재던 정의를 채택했으므로, 지금 돌리면 '현행'이 이미 새 정의라 **차이가 0에
+가깝게** 나온다. 표를 다시 내려면 그 커밋을 `git worktree add`로 따로 꺼내서 돌려라.
+채택한 규칙의 본체는 `src/data/opendart.py`(`_attribute`)와 `src/data/kr_shares.py`에 있다.
+
     python scripts/check_kr_income_definition.py --backtest-dir <메인 트리>/data/backtest
     python scripts/check_kr_income_definition.py --backtest-dir ... --live 005930 005380
 

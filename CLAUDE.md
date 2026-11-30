@@ -299,7 +299,8 @@
 > **② 역사적 밴드를 판정에서 뺀다**(차트는 남긴다) · **가중치 숫자는 안 바꾸고 폭만
 > 보여준다** · **근거·보험성 문구는 첫 화면에서 빼고 눌러서 보게 한다** ·
 > **F-Score는 무기한 보류**([ADR-0034](docs/adr/0034-fscore-predicts-but-failed-its-own-gate.md)).
-> **다음 ADR 번호는 0055.** (0038 street-targets · 0039 rim-persistence · 0040 roe-buckets가
+> **다음 ADR 번호는 0058.** 0056은 `fix/backtest-claims-vs-pbr` 브랜치가 잡았고(아직 main 밖),
+> 0057은 순이익·주당 분모 정의다. (0038 street-targets · 0039 rim-persistence · 0040 roe-buckets가
 > 서로 다른 브랜치에서 동시에 잡혔습니다 — `check_adr_index.py`는 브랜치를 가로질러 보지
 > 못하므로 **새 ADR을 쓰기 전에 다른 워크트리의 `docs/adr/`를 확인하세요.**
 > 2026-08-13에도 0046·0047·0048을 세 브랜치가 나눠 썼고, 번호를 **미리 갈라 잡아** 피했습니다.)
@@ -475,7 +476,9 @@ Streamlit(`app.py`). 두 프런트 모두 같은 분석 엔진(`src/analysis`)�
 
 ## 구조 (핵심)
 - `src/data/` — 데이터 수집. `models.py`(시장 무관 표준 모델 `CompanyData`), `base.py`(yfinance),
-  `opendart.py`(한국 공시 원본), `naver.py`, `news.py`, `gemini.py`(AI), `kr_provider.py`/`us_provider.py`,
+  `opendart.py`(한국 공시 원본 · **순이익·자본은 지배주주 몫으로 가려 읽는다** · ADR-0057),
+  `kr_shares.py`(한국 주당 분모 — 전 클래스 유통주식수·발행주식수 · ADR-0057),
+  `naver.py`, `news.py`, `gemini.py`(AI), `kr_provider.py`/`us_provider.py`,
   `parallel.py`(서로 모르는 호출을 겹치는 `gather` · ADR-0045),
   `cache.py`(파일 캐시 + `single_flight_memo` — **같은 것을 동시에 두 번 만들지 않는다** · ADR-0047).
 - `src/web/` — `serialize.py`(분석 결과 → 프런트 JSON), `prewarm.py`(예열 목록과 동작 · ADR-0048).
