@@ -48,6 +48,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 import src.data.opendart as od                                        # noqa: E402
 from src.data import ca_bundle                                        # noqa: E402
+from src.data.kr_shares import SHARE_FIELDS                           # noqa: E402
 from src.data.universe import get_kr_listing, yahoo_ticker_kr         # noqa: E402
 
 ca_bundle.install()   # 한글 경로에서 libcurl이 인증서를 못 연다 (ADR-0027)
@@ -118,12 +119,24 @@ def _financials(code: str, key: str, corp: str,
         j = od._fetch_report(key, corp, y, fs_div=fs)
         if j:
             reports[y] = j
+    return assemble({y: j.get("list", []) for y, j in reports.items()}, fs)
 
+
+def assemble(reports: dict[int, list[dict]], fs: str) -> pd.DataFrame:
+    """받아 둔 보고서 행들 → 회계연도 index의 재무 프레임. **네트워크를 타지 않는다.**
+
+    `_financials`에서 갈라낸 이유: 정의를 바꿀 때마다 DART를 8천 번 다시 부르지 않고,
+    굳혀 둔 원문(`kr_definition_fetch.py` → `raw_dart/`)에 같은 규칙을 다시 돌리기 위해서다
+    (`backtest_reparse.py`). 두 길이 **한 함수**를 지나야 수집본과 재파싱본이 같아진다.
+
+    주주 몫(순이익·자본)은 보고서마다 **가려낸 것만** 들어온다(`opendart._attribute`).
+    그래서 겹치는 해에서는 가려낸 보고서의 값이 못 가려낸 보고서를 이기고, 끝내 빈 해만
+    `settle_attribution`이 회사 전체 값으로 메운다 — 그 해는 `attrs["ni_unresolved"]`에 남는다.
+    """
     data: dict[int, dict] = {}
     for ry in sorted(reports, reverse=True):        # 최신 우선 — 재작성본이 이긴다
-        j = reports[ry]
-        parsed = od._parse_report(j, ry)
-        rows = j.get("list", [])
+        rows = reports[ry]
+        parsed = od._parse_report({"list": rows}, ry)
         for yr, fld in ((ry, "thstrm_amount"), (ry - 1, "frmtrm_amount"),
                         (ry - 2, "bfefrmtrm_amount")):
             td = _total_debt(rows, fld)
@@ -136,6 +149,7 @@ def _financials(code: str, key: str, corp: str,
                     slot[c] = v
 
     df = pd.DataFrame.from_dict(data, orient="index").sort_index()
+    df, unresolved = od.settle_attribution(df)
     df = df[df.index >= FLOOR_YEAR]
     keep = pd.Series(False, index=df.index)
     for c in ("revenue", "total_assets", "net_income"):
@@ -146,6 +160,7 @@ def _financials(code: str, key: str, corp: str,
     df["fiscal_end"] = (pd.to_datetime(df.get("fiscal_end"), errors="coerce").fillna(fallback)
                         if "fiscal_end" in df.columns else fallback)
     df.attrs["fs_div"] = fs
+    df.attrs["ni_unresolved"] = [y for y in unresolved if y in df.index]
     return df
 
 
@@ -190,6 +205,29 @@ def _issued_shares(key: str, corp: str) -> float | None:
             if v and v > 0:
                 return float(v)
     return None
+
+
+def _share_totals(key: str, corp: str, last_year: int | None) -> list[dict]:
+    """가장 최근 사업보고서의 주식총수현황 행 — 전 클래스 주식수의 재료(ADR-0057).
+
+    `meta`에 **원문 그대로** 싣는다. 유통·발행주식수로 바꾸는 규칙(`kr_shares.share_basis`)은
+    패널이 부르므로, 규칙이 바뀌어도 다시 받을 필요가 없다.
+    """
+    import requests
+    top = min(2025, last_year if last_year else 2025)
+    for y in range(top, max(top - 4, 2015), -1):
+        try:
+            j = requests.get(f"{od.BASE}/stockTotqySttus.json", params={
+                "crtfc_key": key, "corp_code": corp, "bsns_year": str(y),
+                "reprt_code": "11011"}, timeout=30).json()
+        except Exception:
+            continue
+        if j.get("status") != "000":
+            continue
+        rows = [{f: str(it.get(f) or "") for f in SHARE_FIELDS} for it in j.get("list") or []]
+        if any(od._num(r["istc_totqy"]) > 0 for r in rows):
+            return rows
+    return []
 
 
 def _prices(code: str, market: str, listed: bool) -> pd.Series:
@@ -269,6 +307,7 @@ def _one(rec: dict, key: str, cmap: pd.DataFrame) -> dict:
         "code": code, "name": rec["name"], "sector": rec["sector"],
         "market": rec["market"], "listed": rec["listed"],
         "delisted_on": rec.get("delisted_on"), "shares": float(shares),
+        "share_totals": _share_totals(key, corp, last_year),
         "fs_div": fin.attrs.get("fs_div", ""), "years": int(len(fin)),
         "filed_known": int(fin["filed"].notna().sum()),
         "px_from": str(px.index[0].date()), "px_to": str(px.index[-1].date()),

@@ -30,6 +30,11 @@ ADR-0009이 옛 백테스트를 접은 진짜 이유는 데이터가 아니라 *
 통일한다. DART의 공시 EPS는 **분할 전 기준**이라(삼성 2016년 157,967원) 분할 수정된
 주가와 곱하면 배수가 터진다. 시총·배수·BPS가 전부 같은 기준 위에 서는 것이 우선이고,
 남는 오차는 증자·감자뿐이다(사전등록 §1).
+
+**그 '현재주식수'는 화면과 같은 전 클래스 유통주식수다**(ADR-0057) — 보통주+우선주에서
+자기주식을 뺀 수. `meta["share_totals"]`(주식총수현황 원문)에 `kr_shares.share_basis`를
+그대로 부른다. 원문이 없는 종목(미국 패널 포함)은 수집된 주식수로 물러난다. 회귀 학습
+표본(`snapshot_row`)도 화면의 학습 대상과 같은 정의로 만든다.
 """
 from __future__ import annotations
 
@@ -52,8 +57,9 @@ from src.analysis.epv import (epv_per_share,                            # noqa: 
 from src.analysis.fscore import fscore                                  # noqa: E402
 from src.analysis.indicators import compute_indicators                  # noqa: E402
 from src.analysis.valuation import (FUNDAMENTAL_METHODS,                # noqa: E402
-                                    compute_valuation)
+                                    compute_valuation, issued_ratio)
 from src.data import ca_bundle                                          # noqa: E402
+from src.data.kr_shares import share_basis                              # noqa: E402
 from src.data.models import (FIN_COLUMNS, PEER_COLUMNS,                 # noqa: E402
                              CompanyData)
 from src.data.universe_multiples import build_coefficients              # noqa: E402
@@ -164,7 +170,9 @@ def synth(code: str, fin: pd.DataFrame, px: pd.Series, meta: dict,
     if (t - px_t.index[-1]).days > 30:                   # 이미 폐지된 종목
         return None
 
-    shares = float(meta["shares"])
+    # 전 클래스 유통주식수 · 발행주식수 (ADR-0057). 원문이 없으면 수집된 주식수 그대로.
+    basis = share_basis(meta.get("share_totals") or [], float(meta["shares"]))
+    shares = basis.outstanding if basis else float(meta["shares"])
     price = float(px_t.iloc[-1])
     if not np.isfinite(price) or price <= 0 or shares <= 0:
         return None
@@ -189,6 +197,7 @@ def synth(code: str, fin: pd.DataFrame, px: pd.Series, meta: dict,
         market=mk, currency=cfg["currency"], sector=meta.get("sector") or "기타",
         industry=meta.get("sector") or "기타",
         price=price, market_cap=shares * price, shares_outstanding=shares,
+        shares_issued=basis.issued if basis else None,
         financials=f, ttm=None,                          # ttm=None — 분기 정보 유입 차단
         prices=px_t, index_prices=index_px[index_px.index <= t],
         benchmark_name=cfg["bench"], peers=_EMPTY_PEERS, prices_raw=px_t,
@@ -196,17 +205,25 @@ def synth(code: str, fin: pd.DataFrame, px: pd.Series, meta: dict,
 
 
 def snapshot_row(d: CompanyData) -> dict | None:
-    """회귀 학습 표본 한 줄 — 그 시점 배수. `build_coefficients`가 기대하는 스키마."""
+    """회귀 학습 표본 한 줄 — 그 시점 배수. `build_coefficients`가 기대하는 스키마.
+
+    **화면의 학습 대상과 같은 정의로 만든다**(ADR-0057). 화면은 네이버(FnGuide)의 PER·PBR·
+    `EPS ÷ BPS`로 학습하는데, 그쪽 EPS는 발행주식수로, BPS는 유통주식수로 나눈 값이다.
+    판정이 회귀 PER을 발행주식수 기준 EPS에 곱하므로(`issued_ratio`) 학습 표본의 PER도
+    그 EPS로 만들어야 **학습과 적용이 같은 정의**가 된다. φ = 1(미국 · 원문 없는 종목)이면
+    종전과 한 글자도 다르지 않다.
+    """
     eq, ni, rev = d.latest("total_equity"), d.latest("net_income"), d.latest("revenue")
     mc = d.market_cap
     if not eq or eq <= 0:
         return None
+    phi = issued_ratio(d)                      # 유통수 ÷ 발행수
     return {"code": d.ticker, "sector": d.sector, "mcap": mc,
-            "per": (mc / ni) if (ni and ni > 0) else None,
-            "pbr": mc / eq,
+            "per": (mc / phi / ni) if (ni and ni > 0) else None,   # 주가 ÷ (순이익 ÷ 발행수)
+            "pbr": mc / eq,                                        # 주가 ÷ (자본 ÷ 유통수)
             "psr": (mc / rev) if (rev and rev > 0) else None,
             "ev_ebitda": None,                 # 감가상각비가 본문에 없어 EBITDA를 못 만든다
-            "roe": ni / eq if ni is not None else None}
+            "roe": ni / eq * phi if ni is not None else None}      # EPS ÷ BPS
 
 
 # ── 조정 누락 가격 (데이터 품질 관문) ────────────────────────────────
