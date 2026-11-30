@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -56,6 +57,50 @@ _AI_TTL = 21600  # 6시간 (AI 결과는 헤드라인·펀더멘털이 크게 �
 # 보는 경우는 드물고, 넘더라도 잃는 것은 속도뿐이다.
 _CACHE_MAX = 32
 _AI_CACHE_MAX = 32
+
+
+# ── 요청 크기 상한 ───────────────────────────────────────────────────
+# 피어 편집(add·exclude)은 GET 한 번에 실려 오고, `add` 하나가 곧 원천(야후) 호출 하나다.
+# 이 IP의 야후 예산은 약 800회에서 끊긴 기록이 있다(ADR-0055) — 상한이 없으면 요청 하나로
+# 그 예산을 태울 수 있고, 항목 조합마다 캐시 키도 갈라진다.
+# 프런트(stock.js)는 X 버튼 한 번에 하나씩 빼고 입력칸에서 하나씩 더하며 자체 상한이 없다.
+# 피어 표는 최대 15행(peer_count 5~15)이라 '빼기'는 표를 거의 다 비워도 20을 넘기 어렵고,
+# '더하기'는 손으로 하나씩 치는 것이라 10이면 넉넉하다.
+_PEER_ADD_MAX = 10
+_PEER_EXCLUDE_MAX = 20
+# 항목 하나는 코드·심볼 또는 한국 상장목록 이름이다(제외 키가 KR은 이름). 긴 이름도 들어가게 40자.
+_PEER_ITEM_MAX_LEN = 40
+# 포트폴리오 자산 하나가 시세 호출 하나다. 바스켓은 사람이 하나씩 담는 것이라 50이면 넉넉하다.
+_PORTFOLIO_MAX_ASSETS = 50
+# 원천 장애(503) 때 브라우저·프록시에 알려 줄 재시도 간격(초).
+_RETRY_AFTER_SEC = 60
+
+# 로그에 값이 남으면 안 되는 쿼리 파라미터. 관리 토큰은 이제 헤더로만 받지만, 옛 북마크·옛
+# 페이지 캐시가 쿼리로 보낼 수 있다 — 로그에서 한 번 더 가린다.
+_SECRET_PARAM_RE = re.compile(r"(?i)([?&](?:token|admin_token|api_key|key|password|secret)=)[^&\s\"']*")
+
+
+def _redact_secrets(text: str) -> str:
+    """로그 문자열에서 민감 파라미터 값을 `***`로 가린다(`?token=abc` → `?token=***`)."""
+    return _SECRET_PARAM_RE.sub(r"\1***", text)
+
+
+def _edit_list_error(csv: str, max_items: int, verb: str) -> str | None:
+    """피어 편집 목록이 상한을 넘으면 사용자에게 보일 이유, 아니면 None.
+
+    세는 기준은 서버가 실제로 쓰는 기준(`serialize._edit_tuple` — 빈칸·중복 제거)과 같다.
+    """
+    items = {p.strip() for p in str(csv or "").split(",") if p.strip()}
+    if len(items) > max_items:
+        return f"피어는 한 번에 {max_items}개까지 {verb} 수 있습니다(지금 {len(items)}개)."
+    if any(len(p) > _PEER_ITEM_MAX_LEN for p in items):
+        return f"피어 이름·코드는 {_PEER_ITEM_MAX_LEN}자까지입니다."
+    return None
+
+
+def _cacheable(data) -> bool:
+    """오류 응답은 캐시하지 않는다 — 일시적 실패가 TTL(30분~6시간) 동안 눌러앉지 않게."""
+    return not (isinstance(data, dict) and data.get("error"))
 
 
 def _peek(store: OrderedDict, key, now: float):
@@ -161,7 +206,8 @@ def cached_analyze_etf(market: str, query: str) -> dict:
         return hit
     from src.web.serialize import analyze_etf  # 지연 임포트(서버 기동을 빠르게)
     data = analyze_etf(market, query)
-    _remember(_CACHE, key, data, now, _TTL, _CACHE_MAX)
+    if _cacheable(data):   # analyze_etf는 '못 찾음'을 사전으로 돌려준다 — 그건 담지 않는다
+        _remember(_CACHE, key, data, now, _TTL, _CACHE_MAX)
     return data
 
 
@@ -172,7 +218,8 @@ def cached_generic(key: str, fn, ttl: int = _TTL) -> dict:
     if hit is not None:
         return hit
     data = fn()
-    _remember(_CACHE, ("g", key), data, now, ttl, _CACHE_MAX)
+    if _cacheable(data):   # 포트폴리오의 '시세를 못 가져옴' 같은 일시적 실패는 담지 않는다
+        _remember(_CACHE, ("g", key), data, now, ttl, _CACHE_MAX)
     return data
 
 
@@ -186,7 +233,8 @@ def cached_ai(kind: str, market: str, query: str, peer_count: int) -> dict:
     from src.web.serialize import ai_news, ai_opinion  # 지연 임포트
     fn = ai_news if kind == "news" else ai_opinion
     data = fn(market, query, peer_count=peer_count)
-    _remember(_AI_CACHE, key, data, now, _AI_TTL, _AI_CACHE_MAX)
+    if _cacheable(data):
+        _remember(_AI_CACHE, key, data, now, _AI_TTL, _AI_CACHE_MAX)
     return data
 
 
@@ -204,14 +252,30 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
-    def _send_json(self, obj, code: int = 200):
+    def _send_json(self, obj, code: int = 200, headers: dict | None = None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_failure(self, e: Exception):
+        """예상 밖 예외의 응답. 원천 장애면 503 + 문구 그대로, 아니면 500 고정 문구.
+
+        원천 장애(`SourceUnavailable`)는 사용자가 고칠 수 있는 입력 오류(400)도, 우리 코드의
+        버그(500)도 아니다 — 다시 시도하면 될 수 있다. 그 구분을 상태코드로 넘긴다.
+        """
+        from src.data.models import SourceUnavailable
+        if isinstance(e, SourceUnavailable):
+            print(f"[api] 원천 장애(503): {e}")
+            return self._send_json({"error": str(e)}, 503,
+                                   {"Retry-After": str(_RETRY_AFTER_SEC)})
+        traceback.print_exc()
+        return self._send_json({"error": _ERR_MSG}, 500)
 
     def do_GET(self):  # noqa: N802
         u = urlparse(self.path)
@@ -228,6 +292,11 @@ class Handler(SimpleHTTPRequestHandler):
             extra = (q.get("add", [""])[0] or "").strip()
             if not query:
                 return self._send_json({"error": "종목(query)을 입력하세요."}, 400)
+            # 원천 호출 수·캐시 키 갈래를 묶는다 — 넘으면 조용히 자르지 않고 이유를 말한다.
+            too_many = (_edit_list_error(extra, _PEER_ADD_MAX, "더할")
+                        or _edit_list_error(exclude, _PEER_EXCLUDE_MAX, "뺄"))
+            if too_many:
+                return self._send_json({"error": too_many}, 400)
             try:
                 t0 = time.time()
                 data = cached_analyze(market, query, peer_count, include_news, exclude, extra)
@@ -240,9 +309,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if isinstance(e, IsETFError):
                     payload["kind"] = "etf"   # 프런트가 이걸 보고 ETF 분석으로 자동 재요청
                 return self._send_json(payload, 400)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
-                return self._send_json({"error": _ERR_MSG}, 500)
+            except Exception as e:  # noqa: BLE001
+                return self._send_failure(e)
         if u.path == "/api/analyze_etf":
             q = parse_qs(u.query)
             market = (q.get("market", ["US"])[0] or "US").upper()
@@ -259,9 +327,8 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as e:  # 티커 미탐색 등 사용자 입력 오류 — 안내 문구를 그대로 전달
                 print(f"[api-etf] {market} {query} → 입력 오류: {e}")
                 return self._send_json({"error": str(e)}, 400)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
-                return self._send_json({"error": _ERR_MSG}, 500)
+            except Exception as e:  # noqa: BLE001
+                return self._send_failure(e)
         if u.path in ("/api/news_ai", "/api/opinion"):
             q = parse_qs(u.query)
             market = (q.get("market", ["KR"])[0] or "KR").upper()
@@ -283,9 +350,10 @@ class Handler(SimpleHTTPRequestHandler):
                 data = cached_ai(kind, market, query, peer_count)
                 print(f"[ai:{kind}] {market} {query} ({time.time() - t0:.1f}s)")
                 return self._send_json(data)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
-                return self._send_json({"error": _ERR_MSG}, 500)
+            except ValueError as e:  # 잘못된 market·종목 미탐색 — 입력 오류다(분석 API와 같은 분류)
+                return self._send_json({"error": str(e)}, 400)
+            except Exception as e:  # noqa: BLE001
+                return self._send_failure(e)
         if u.path == "/api/progress":
             # 분석 진행 폴링(피어 수집 n/m) — 진행 중이 아니면 빈 객체
             q = parse_qs(u.query)
@@ -340,9 +408,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json({"ga": None, "clarity": None})
         if u.path == "/api/admin/stats":
             # 관리 페이지 통계 — ADMIN_TOKEN 필수(미설정이면 잠금). 키·토큰은 서버 밖으로 안 나간다.
+            # 토큰은 **헤더로만** 받는다. 쿼리(`?token=`)는 요청줄째 서버 로그·프록시 로그·
+            # 브라우저 히스토리·리퍼러에 평문으로 남는다 — 받는 한 그 길이 열려 있다.
             import hmac
             q = parse_qs(u.query)
-            supplied = (q.get("token", [""])[0] or self.headers.get("X-Admin-Token", "")).strip()
+            in_query = "token" in q
+            supplied = (self.headers.get("X-Admin-Token", "") or "").strip()
             expected = (os.environ.get("ADMIN_TOKEN", "") or "").strip()
             if not expected:
                 try:
@@ -360,6 +431,13 @@ class Handler(SimpleHTTPRequestHandler):
             if left:
                 return self._send_json(
                     {"error": f"로그인 시도가 너무 많습니다. {left}초 후 다시 시도해 주세요."}, 429)
+            if in_query:
+                # 값은 비교하지 않고 거부한다. 다만 **실패로는 센다** — 쿼리도 추측 대입에 쓰일 수
+                # 있고, 안 세면 잠금을 돌아가는 길이 된다(옛 북마크라면 몇 번 안에 안내를 본다).
+                _admin_note_fail(ip)
+                return self._send_json(
+                    {"error": "토큰을 주소(?token=)로 보내면 받지 않습니다. "
+                              "X-Admin-Token 헤더로 보내세요(관리 페이지를 새로고침하면 됩니다)."}, 401)
             if not supplied or not hmac.compare_digest(supplied, expected):
                 _admin_note_fail(ip)
                 return self._send_json({"error": "관리 토큰이 올바르지 않습니다."}, 401)
@@ -446,6 +524,12 @@ class Handler(SimpleHTTPRequestHandler):
                 req = json.loads(body or "{}")
             except Exception as e:  # noqa: BLE001
                 return self._send_json({"error": f"요청 파싱 실패: {e}"}, 400)
+            assets = req.get("assets") if isinstance(req, dict) else None
+            if isinstance(assets, list) and len(assets) > _PORTFOLIO_MAX_ASSETS:
+                # 자산 하나가 시세 호출 하나다 — 조용히 자르면 사용자가 모르는 채 결과가 바뀐다.
+                return self._send_json(
+                    {"error": f"포트폴리오는 한 번에 {_PORTFOLIO_MAX_ASSETS}개 자산까지 분석할 수 있습니다"
+                              f"(지금 {len(assets)}개)."}, 400)
             try:
                 from src.web.serialize import portfolio_analyze
                 t0 = time.time()
@@ -460,7 +544,8 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 정적 요청 로그는 조용히
         if "/api/" not in (self.path or ""):
             return
-        print("[web]", self.address_string(), fmt % args)
+        # 요청줄에 쿼리가 통째로 실린다 — 민감 파라미터 값은 가리고 찍는다.
+        print("[web]", self.address_string(), _redact_secrets(fmt % args))
 
 
 def _warm_coefficients() -> None:
