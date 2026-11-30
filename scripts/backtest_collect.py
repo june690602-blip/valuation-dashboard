@@ -160,7 +160,8 @@ def assemble(reports: dict[int, list[dict]], fs: str) -> pd.DataFrame:
     df["fiscal_end"] = (pd.to_datetime(df.get("fiscal_end"), errors="coerce").fillna(fallback)
                         if "fiscal_end" in df.columns else fallback)
     df.attrs["fs_div"] = fs
-    df.attrs["ni_unresolved"] = [y for y in unresolved if y in df.index]
+    df.attrs["ni_unresolved"] = [y for y in unresolved["net_income"] if y in df.index]
+    df.attrs["equity_unresolved"] = [y for y in unresolved["total_equity"] if y in df.index]
     return df
 
 

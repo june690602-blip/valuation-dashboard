@@ -36,7 +36,10 @@ DART_MAP: dict[str, tuple] = {
                          ["영업이익"]),
     # **회사 전체**의 순이익(비지배지분 포함)이다 — 자산과 짝짓는 자리(ROA·F-Score) 전용.
     # 주주 몫인 `net_income`은 여기서 읽지 않고 아래 `_attribute`가 가려낸다(ADR-0057).
-    "net_income_total": (("IS", "CIS"), ["ifrs-full_ProfitLoss"], ["당기순이익"]),
+    # 옛 접두사(`ifrs_`)도 본다 — 못 보면 이름 부분일치로 떨어져 '관계기업 당기순이익에 대한
+    # 지분' 같은 줄을 먼저 집는다(실측 19개 보고서).
+    "net_income_total": (("IS", "CIS"), ["ifrs-full_ProfitLoss", "ifrs_ProfitLoss"],
+                         ["당기순이익"]),
     "pretax_income": (("IS", "CIS"), ["ifrs-full_ProfitLossBeforeTax"],
                       ["법인세비용차감전순이익", "법인세비용차감전순손익"]),
     "tax_expense": (("IS", "CIS"), ["ifrs-full_IncomeTaxExpenseContinuingOperations"],
@@ -204,114 +207,171 @@ def _amounts(r: dict) -> dict[str, float]:
     return {f: _num(r.get(f)) for f in _AMOUNTS}
 
 
+def _close(x: float, t: float) -> bool:
+    """두 금액이 같은가 — 반올림 차이(1,000원 또는 10만분의 1)만 봐준다."""
+    return not pd.isna(x) and not pd.isna(t) and abs(x - t) <= max(1e3, 1e-5 * abs(t))
+
+
 def _parent_by_identity(rows: list[dict], sj: set, total_ids: list[str],
-                        total_names: list[str]) -> dict[str, float] | None:
-    """코드가 없는 보고서에서 지배 몫을 **항등식으로** 찾는다 → {기간 필드: 값}.
+                        total_names: list[str], owner_ids: tuple = (),
+                        minority_ids: tuple = ()) -> dict[str, float]:
+    """지배 몫을 **항등식으로** 찾는다 → {기간 필드: 값}(가려낸 기간만).
+
+    후보는 이름에 '지배'가 든 줄 전부와 `owner_ids`·`minority_ids`의 코드가 붙은 줄이다 —
+    **코드가 붙은 줄도 후보일 뿐 답이 아니다**(아래 `_attribute` 참고).
 
     `지배 + 비지배 = 합계`를 만족하면 그 '지배' 쪽이 답이다. 이름만 보면 순이익의 귀속 줄과
     총포괄손익의 귀속 줄이 구별되지 않는데(글자가 같다), 뒤쪽은 더해서 총포괄손익이 되므로
     걸러진다. 기타포괄손익이 0이면 두 값이 같아 어느 쪽을 집어도 맞다.
 
-    한 쌍이 없으면 **줄 전부의 합**으로 본다 — 귀속을 계속영업·중단영업으로 나눠 두 쌍으로
+    **기간마다 확인한다.** 한 해에 맞았다고 그 줄의 다른 해 값까지 믿으면 안 된다 — 당기에만
+    우연히 합계와 맞는 다른 줄(계속영업이익의 귀속 등)이 있다. 삼성전기 2016년 보고서가
+    그랬고, 그 줄의 전기 값을 그대로 가져가 2015년 순이익이 28배가 됐다(3,128억 대 112억).
+    그래서 **더 많은 기간에서 맞는 쌍을 먼저** 보고, 그 기간에 맞는 쌍이 하나도 없으면 그
+    기간은 비워 둔다.
+
+    쌍이 없으면 **줄 전부의 합**으로 본다 — 귀속을 계속영업·중단영업으로 나눠 두 쌍으로
     적는 회사가 있다(실측: 사조씨푸드 2019). 그때 총포괄손익의 귀속 줄은 코드·이름으로 가린다.
     """
     total = _find_row(rows, sj, total_ids, total_names)
     if not total:
-        return None
+        return {}
     part = [r for r in rows if r.get("sj_div") in sj and r is not total]
-    mine = [r for r in part if "지배" in _name(r) and "비지배" not in _name(r)]
-    theirs = [r for r in part if "비지배" in _name(r)]
+    mine = [r for r in part if r.get("account_id") in owner_ids
+            or ("지배" in _name(r) and "비지배" not in _name(r))]
+    theirs = [r for r in part if r.get("account_id") in minority_ids or "비지배" in _name(r)]
 
-    def close(x: float, t: float) -> bool:
-        return not pd.isna(x) and abs(x - t) <= max(1e3, 1e-5 * abs(t))
+    def adds_up(a: dict, b: dict, f: str) -> bool:
+        return _close(_num(a.get(f)) + _num(b.get(f)), _num(total.get(f)))
 
     def plain(rs: list[dict]) -> list[dict]:
         return [r for r in rs if "ComprehensiveIncome" not in (r.get("account_id") or "")
                 and "포괄" not in _name(r)]
 
-    for field in _AMOUNTS:
-        t = _num(total.get(field))
-        if pd.isna(t):
-            continue
-        for a in mine:
-            for b in theirs:
-                if close(_num(a.get(field)) + _num(b.get(field)), t):
-                    return _amounts(a)
-        ms, ts = plain(mine), plain(theirs)
-        if len(ms) > 1 and close(sum(_num(r.get(field)) for r in ms + ts), t):
-            return {f: sum(_num(r.get(f)) for r in ms) for f in _AMOUNTS}
-    return None
+    # 더 많은 기간에서 맞는 쌍이 앞에 오게 한다(정렬은 안정적이라 같으면 원래 순서다).
+    pairs = sorted(((a, b) for a in mine for b in theirs),
+                   key=lambda ab: -sum(adds_up(*ab, f) for f in _AMOUNTS))
+    ms, ts = plain(mine), plain(theirs)
+    out: dict[str, float] = {}
+    for f in _AMOUNTS:
+        hit = next((a for a, b in pairs if adds_up(a, b, f)), None)
+        if hit is not None:
+            out[f] = _num(hit.get(f))
+        elif len(ms) > 1 and _close(sum(_num(r.get(f)) for r in ms + ts), _num(total.get(f))):
+            out[f] = sum(_num(r.get(f)) for r in ms)
+    return out
 
 
-def _has_minority(rows: list[dict]) -> bool:
-    """재무상태표에 비지배지분이 있는가. 값이 정확히 0이면 없는 것이다."""
-    return any(r.get("sj_div") == "BS" and "비지배" in (r.get("account_nm") or "")
-               and _num(r.get("thstrm_amount")) != 0 for r in rows)
+_MINORITY_IDS = _ids("NoncontrollingInterests")
+
+
+def _minority_rows(rows: list[dict]) -> list[dict]:
+    """재무상태표의 **자본** 쪽 비지배지분 줄. 이름에 '부채'가 든 줄은 자본이 아니다
+    (실측: 미래에셋벤처투자의 `비지배지분부채`)."""
+    return [r for r in rows if r.get("sj_div") == "BS"
+            and (r.get("account_id") in _MINORITY_IDS
+                 or ("비지배" in _name(r) and "부채" not in _name(r)))]
+
+
+def _minority_periods(rows: list[dict]) -> set[str]:
+    """비지배지분이 **있는 기간**. 빈 칸과 0은 없는 것이다.
+
+    기간마다 본다 — 당기에는 없고 전기에는 있던 회사가 있고(자회사를 100% 사들였다),
+    그때 전기까지 '없음'으로 보면 전기의 총액을 주주 몫이라고 부르게 된다.
+    """
+    def present(v: float) -> bool:
+        return not pd.isna(v) and v != 0
+
+    return {f for f in _AMOUNTS if any(present(_num(r.get(f))) for r in _minority_rows(rows))}
+
+
+def _minority_row(rows: list[dict]) -> dict | None:
+    """`합계 − 비지배`에 쓸 비지배지분 줄 하나. 코드가 있으면 그 줄, 없으면 **하나뿐일 때만**
+    이름으로 — 여러 줄이면 어느 것이 합계인지 알 수 없어 빼지 않는다."""
+    coded = _find_row(rows, {"BS"}, _MINORITY_IDS, [])
+    if coded:
+        return coded
+    named = _minority_rows(rows)
+    return named[0] if len(named) == 1 else None
 
 
 def _attribute(rows: list[dict]) -> dict[str, dict[str, float]]:
-    """{'net_income'|'total_equity': {기간 필드: 지배주주 몫}} — **가려낸 것만** 담는다.
+    """{'net_income'|'total_equity': {기간 필드: 지배주주 몫}} — **가려낸 기간만** 값이 있다.
 
-    찾는 순서(앞의 것이 서면 뒤는 보지 않는다):
-      1. 계정 코드 (`…AttributableToOwnersOfParent` · 두 접두사)
-      2. 순이익만: 총순이익 − 비지배 몫 (비지배 줄만 코드로 있는 보고서 · 실측 NAVER 2019)
-      3. 항등식 `지배 + 비지배 = 합계` (`_parent_by_identity`)
-      4. 비지배지분이 아예 없다 → 합계가 곧 주주 몫 (별도재무제표 · 100% 자회사뿐인 회사)
-      5. 자본만: 한글 이름 (예전 매핑이 하던 일)
+    **순이익**을 찾는 순서(기간마다 · 앞의 것이 서면 뒤는 보지 않는다):
+      1. 항등식 `지배 + 비지배 = 합계`를 만족하는 줄 (`_parent_by_identity` · 코드가 붙은 줄 포함)
+      2. 합계 − 비지배 몫(코드) — 비지배 줄만 코드로 있는 보고서(NAVER 2019)
+      3. 계정 코드 `…AttributableToOwnersOfParent` — 견줄 비지배 줄이 없을 때
+      4. 그 기간에 비지배지분이 없다 → 합계가 곧 주주 몫 (별도재무제표 · 100% 자회사뿐인 회사)
 
-    **끝까지 못 가려내면 키를 넣지 않는다.** 전체 값을 주주 몫이라고 부르지 않기 위해서다 —
+    **코드를 맨 앞에 두지 않는 이유**: 중단영업이 있는 회사는 그 코드를 **계속영업이익의 귀속**
+    줄에 붙여 공시하는 일이 있다(실측: 삼성전기 2019 — 코드의 줄 6,057억 · 실제 5,143억).
+    코드로 세 줄이 다 있는 보고서 2,407개 중 33개가 더해서 당기순이익이 되지 않는다.
+    항등식이 맞는 쌍이 따로 있으면 그것을, 없으면 2번을 쓴다 — 중단영업에 비지배 몫이 없다면
+    `합계 − 비지배`가 정확하고, 코드의 줄은 중단영업 손익만큼 틀린다.
+
+    **자본**은 코드 → 항등식 → 합계 − 비지배(CJ 2015·2016) → 비지배지분 없음 → 한글 이름 순이다.
+    자본에는 계속·중단의 구분이 없어 코드의 줄을 그대로 믿는다.
+
+    **끝까지 못 가려낸 기간은 비워 둔다.** 전체 값을 주주 몫이라고 부르지 않기 위해서다 —
     그 해는 다른 보고서가 가려낸 값이 먼저 채우고, 그래도 비면 `settle_attribution`이
     전체 값으로 메우며 **몇 년인지 세어서 알린다**(실측 9,397 종목·연도 중 1.1%).
     """
-    out: dict[str, dict[str, float]] = {}
-    minority = _has_minority(rows)
+    minority = _minority_periods(rows)
+    nan = float("nan")
+
+    def cell(r: dict | None, f: str) -> float:
+        return _num(r.get(f)) if r else nan
+
+    def first(*candidates: float) -> float:
+        return next((v for v in candidates if not pd.isna(v)), nan)
 
     total = _find_row(rows, _INCOME[0], DART_MAP["net_income_total"][1],
                       [k.replace(" ", "") for k in DART_MAP["net_income_total"][2]])
     parent = _find_row(rows, _INCOME[0], _NI_PARENT, [])
     theirs = _find_row(rows, _INCOME[0], _NI_MINORITY, [])
-    if parent:
-        out["net_income"] = _amounts(parent)
-    elif theirs and total:
-        out["net_income"] = {f: _num(total.get(f)) - _num(theirs.get(f)) for f in _AMOUNTS}
-    elif (found := _parent_by_identity(rows, *_INCOME)) is not None:
-        out["net_income"] = found
-    elif total and not minority:
-        out["net_income"] = _amounts(total)
+    by_identity = _parent_by_identity(rows, *_INCOME, owner_ids=tuple(_NI_PARENT),
+                                      minority_ids=tuple(_NI_MINORITY))
+    income = {f: first(by_identity.get(f, nan),
+                       cell(total, f) - cell(theirs, f),
+                       cell(parent, f),
+                       cell(total, f) if f not in minority else nan)
+              for f in _AMOUNTS}
 
     whole = _find_row(rows, *_EQUITY)
     parent = _find_row(rows, _EQUITY[0], _EQ_PARENT, [])
-    if parent:
-        out["total_equity"] = _amounts(parent)
-    elif (found := _parent_by_identity(rows, *_EQUITY)) is not None:
-        out["total_equity"] = found
-    elif whole and not minority:
-        out["total_equity"] = _amounts(whole)
-    elif (named := _find_row(rows, _EQUITY[0], [], _EQ_PARENT_NAMES)) is not None:
-        out["total_equity"] = _amounts(named)
-    return out
+    theirs = _minority_row(rows)
+    by_identity = _parent_by_identity(rows, *_EQUITY)
+    named = _find_row(rows, _EQUITY[0], [], _EQ_PARENT_NAMES)
+    equity = {f: first(cell(parent, f),
+                       by_identity.get(f, nan),
+                       cell(whole, f) - cell(theirs, f),
+                       cell(whole, f) if f not in minority else nan,
+                       cell(named, f))
+              for f in _AMOUNTS}
+    return {"net_income": income, "total_equity": equity}
 
 
 # (주주 몫, 그것을 못 가려냈을 때 대신 쓰는 회사 전체 값)
 _ATTRIBUTED = (("net_income", "net_income_total"), ("total_equity", "equity_total"))
 
 
-def settle_attribution(df: pd.DataFrame) -> tuple[pd.DataFrame, list[int]]:
-    """주주 몫을 끝내 못 가려낸 해를 회사 전체 값으로 메운다 → (새 프레임, 순이익이 그랬던 해).
+def settle_attribution(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, list[int]]]:
+    """주주 몫을 끝내 못 가려낸 해를 회사 전체 값으로 메운다 → (새 프레임, {열: 그랬던 해}).
 
     보고서를 **다 합친 뒤에** 부른다 — 한 보고서가 못 가려낸 해를 다른 보고서가 가려냈을 수
-    있기 때문이다. 메운 해는 정의가 섞인 자리이므로 호출부가 사용자에게 알린다.
+    있기 때문이다. 메운 해는 정의가 섞인 자리이므로 호출부가 사용자에게 알린다 —
+    순이익도 자본도. 자본만 총액으로 남으면 `지배순이익 ÷ 자본총계`가 되어 ROE가 작아진다.
     """
     out = df.copy()
-    unresolved: list[int] = []
+    unresolved: dict[str, list[int]] = {col: [] for col, _ in _ATTRIBUTED}
     for col, whole in _ATTRIBUTED:
         if whole not in out.columns:
             continue
         if col not in out.columns:
             out[col] = np.nan
         miss = out[col].isna() & out[whole].notna()
-        if col == "net_income":
-            unresolved = [int(y) for y in out.index[miss]]
+        unresolved[col] = [int(y) for y in out.index[miss]]
         out.loc[miss, col] = out.loc[miss, whole]
     return out, unresolved
 
@@ -356,7 +416,8 @@ def _parse_report(j: dict, base: int) -> dict[int, dict]:
     # 주주 몫(순이익·자본)은 매핑 표가 아니라 귀속 규칙이 정한다 — 가려낸 것만 들어온다.
     for col, by_field in _attribute(rows).items():
         for year, field in amounts:
-            out[year][col] = by_field[field]
+            if not pd.isna(by_field[field]):
+                out[year][col] = by_field[field]
 
     # 더해야 이름표와 맞는 항목(단기금융상품 등). 본 계정이 없으면 더하지 않는다 —
     # 단기금융상품만 있는 값을 '현금'이라고 부르면 그게 다시 이름표 불일치가 된다.
@@ -444,7 +505,8 @@ def _dart_financials_df(stock_code: str) -> pd.DataFrame:
     else:
         df["fiscal_end"] = pd.to_datetime(df["fiscal_end"], errors="coerce").fillna(fallback_dates)
     df.attrs["fs_div"] = fs_div
-    df.attrs["ni_unresolved"] = [y for y in unresolved if y in df.index]
+    df.attrs["ni_unresolved"] = [y for y in unresolved["net_income"] if y in df.index]
+    df.attrs["equity_unresolved"] = [y for y in unresolved["total_equity"] if y in df.index]
     return df
 
 
@@ -464,4 +526,8 @@ def get_dart_financials(stock_code: str) -> tuple[pd.DataFrame | None, str, list
         years = "·".join(str(y) for y in unresolved)
         warnings.append(f"{years}년은 공시에서 지배주주 순이익을 가려내지 못해 비지배지분을 "
                         "포함한 순이익을 썼습니다 — 그 해의 주당 이익·ROE가 실제보다 클 수 있습니다.")
+    if unresolved := df.attrs.get("equity_unresolved"):
+        years = "·".join(str(y) for y in unresolved)
+        warnings.append(f"{years}년은 공시에서 지배주주 자본을 가려내지 못해 자본총계(비지배지분 "
+                        "포함)를 썼습니다 — 그 해의 주당 순자산이 실제보다 크고 ROE가 작을 수 있습니다.")
     return df, f"DART {fs}(공시 원본)", warnings

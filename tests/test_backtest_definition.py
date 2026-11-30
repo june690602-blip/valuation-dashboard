@@ -105,8 +105,7 @@ class SnapshotRowTests(unittest.TestCase):
         self.assertAlmostEqual(r["roe"], 110.0 / 1100.0)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
 class ReparseTests(unittest.TestCase):
@@ -148,3 +147,7 @@ class ReparseTests(unittest.TestCase):
             src = Path(tmp)
             (src / "raw").mkdir()
             self.assertEqual(self.reparse.run(src, src / "raw"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

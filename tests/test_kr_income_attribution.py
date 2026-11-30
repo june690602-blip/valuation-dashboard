@@ -153,13 +153,13 @@ class SettleAttributionTests(unittest.TestCase):
         self.assertEqual(out.at[2024, "net_income"], 900.0)
         self.assertEqual(out.at[2024, "total_equity"], 4800.0)
         self.assertEqual(out.at[2023, "net_income"], 700.0)      # 가려낸 해는 그대로
-        self.assertEqual(unresolved, [2024])
+        self.assertEqual(unresolved, {"net_income": [2024], "total_equity": [2024]})
         self.assertTrue(pd.isna(df.at[2024, "net_income"]))       # 입력은 건드리지 않는다
 
     def test_nothing_to_report_when_everything_resolved(self):
         df = pd.DataFrame({"net_income": [700.0], "net_income_total": [1000.0]}, index=[2024])
         _, unresolved = od.settle_attribution(df)
-        self.assertEqual(unresolved, [])
+        self.assertEqual(unresolved, {"net_income": [], "total_equity": []})
 
 
 class AssemblyTests(unittest.TestCase):
@@ -223,6 +223,139 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("2025", warnings[0])
         self.assertIn("비지배", warnings[0])
+
+
+class IdentityEveryPeriodTests(unittest.TestCase):
+    """항등식은 **기간마다** 확인한다 — 한 해에 맞았다고 다른 해의 값까지 믿지 않는다."""
+
+    def test_a_pair_that_adds_up_only_this_year_does_not_decide_the_other_years(self):
+        # 실측: 삼성전기 2016년 보고서. 귀속 쌍이 셋인데 첫 쌍은 당기에만 당기순이익과 맞는다
+        # (계속영업이익의 귀속). 그 줄의 전기·전전기 값을 그대로 가져가 2015년이 28배가 됐다.
+        out = parse([
+            row("CIS", "ifrs_ProfitLoss", "당기순이익", 229, 206, 5089),
+            row("CIS", "", "지배기업 소유주지분", 147, 3128, 6828),     # 당기에만 우연히 맞는 줄
+            row("CIS", "", "비지배지분", 82, 94, 62),
+            row("CIS", "", "지배기업 소유주지분", 147, 112, 5027),      # 세 해 모두 맞는 줄
+            row("CIS", "", "비지배지분", 82, 94, 62),
+            NCI_ON_BS,
+        ], base=2016)
+        self.assertEqual(out[2016]["net_income"], 147 * M)
+        self.assertEqual(out[2015]["net_income"], 112 * M)
+        self.assertEqual(out[2014]["net_income"], 5027 * M)
+
+    def test_a_year_where_nothing_adds_up_is_left_unresolved(self):
+        out = parse([
+            row("CIS", "", "당기순이익", 229, 206),
+            row("CIS", "", "지배기업 소유주지분", 147, 999),            # 전기는 더해도 안 맞는다
+            row("CIS", "", "비지배지분", 82, 94),
+            NCI_ON_BS,
+        ])
+        self.assertEqual(out[2024]["net_income"], 147 * M)
+        self.assertTrue(pd.isna(out[2023].get("net_income", np.nan)))
+
+
+class EquityDerivedTests(unittest.TestCase):
+    """자본도 순이익처럼 `합계 − 비지배`로 구한다 — 지배자본 줄이 아예 없는 보고서가 있다."""
+
+    def test_owners_equity_is_the_total_less_minority_when_it_has_no_row_of_its_own(self):
+        # 실측: CJ·아모레G의 2015·2016년 보고서. 자본총계를 지배자본으로 읽어 한 열 안에서
+        # 2016년 11.25조 → 2017년 3.93조로 끊겼다.
+        out = parse([row("BS", "ifrs_Equity", "자본총계", 11250, 9860),
+                     row("BS", "ifrs_NoncontrollingInterests", "비지배지분", 7400, 6500)],
+                    base=2016)
+        self.assertEqual(out[2016]["total_equity"], 3850 * M)
+        self.assertEqual(out[2015]["total_equity"], 3360 * M)
+
+    def test_the_minority_row_is_found_by_name_when_it_is_the_only_one(self):
+        out = parse([row("BS", "", "자본총계", 11250), row("BS", "", "비지배지분", 7400)])
+        self.assertEqual(out[2024]["total_equity"], 3850 * M)
+
+    def test_several_minority_rows_are_too_ambiguous_to_subtract(self):
+        out = parse([row("BS", "", "자본총계", 11250), row("BS", "", "비지배지분", 7400),
+                     row("BS", "", "비지배지분(전환우선주)", 100)])
+        self.assertTrue(pd.isna(out[2024].get("total_equity", np.nan)))
+
+
+class TotalIncomeLookupTests(unittest.TestCase):
+    def test_the_old_prefix_code_wins_over_a_lookalike_name(self):
+        # 실측(009200 · 2015년 보고서): 코드를 못 봐 이름 부분일치로 떨어졌고
+        # '관계기업 당기순이익에 대한 지분'이 먼저 잡혔다(−2.7억 · 실제 +0.8억).
+        out = parse([row("CIS", "", "관계기업 당기순이익에 대한 지분", -3),
+                     row("CIS", "ifrs_ProfitLoss", "당기순이익(손실)", 8)], base=2015)
+        self.assertEqual(out[2015]["net_income_total"], 8 * M)
+
+
+class MinorityPresenceTests(unittest.TestCase):
+    """'비지배지분이 있는가'는 기간마다 본다 — 빈 칸은 없는 것, 부채는 자본이 아니다."""
+
+    INCOME = row("IS", "ifrs-full_ProfitLoss", "당기순이익", 1000, 900)
+
+    def test_a_blank_minority_row_means_there_is_none(self):
+        out = parse([self.INCOME,
+                     row("BS", "ifrs-full_NoncontrollingInterests", "비지배지분", None)])
+        self.assertEqual(out[2024]["net_income"], 1000 * M)        # 못 가려낸 것이 아니다
+
+    def test_a_liability_named_after_minority_interest_is_not_equity(self):
+        out = parse([self.INCOME, row("BS", "", "비지배지분부채", 500, 500)])
+        self.assertEqual(out[2024]["net_income"], 1000 * M)
+
+    def test_only_the_years_that_have_minority_interest_stay_unresolved(self):
+        out = parse([self.INCOME,
+                     row("BS", "ifrs-full_NoncontrollingInterests", "비지배지분", 0, 400)])
+        self.assertEqual(out[2024]["net_income"], 1000 * M)        # 올해는 비지배지분이 없다
+        self.assertTrue(pd.isna(out[2023].get("net_income", np.nan)))
+
+
+class EquityFallbackIsToldTests(unittest.TestCase):
+    def test_years_whose_equity_fell_back_to_the_total_are_named_too(self):
+        df = pd.DataFrame({"net_income": [1000.0], "revenue": [1.0]}, index=[2016])
+        df.attrs.update(fs_div="CFS", ni_unresolved=[], equity_unresolved=[2016])
+        with mock.patch.object(od, "get_api_key", return_value="k"), \
+                mock.patch.object(od, "_dart_financials_df", return_value=df):
+            _, _, warnings = od.get_dart_financials("000000")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("2016", warnings[0])
+        self.assertIn("자본총계", warnings[0])
+
+
+class CodedRowIsCheckedTooTests(unittest.TestCase):
+    """계정 코드가 붙어 있어도 **항등식으로 확인한다.**
+
+    중단영업이 있는 회사는 `…AttributableToOwnersOfParent` 코드를 **계속영업이익의 귀속** 줄에
+    붙여 공시하는 일이 있다. 그 줄은 비지배 몫과 더해도 당기순이익이 되지 않는다
+    (코드로 세 줄이 다 있는 보고서 2,407개 중 33개가 1% 넘게 어긋난다).
+    """
+
+    PARENT = "ifrs-full_ProfitLossAttributableToOwnersOfParent"
+    MINORITY = "ifrs-full_ProfitLossAttributableToNoncontrollingInterests"
+
+    def test_a_coded_owners_row_that_does_not_add_up_yields_to_the_pair_that_does(self):
+        # 실측: 삼성전기 2019년 보고서 — 코드가 붙은 줄은 6,057억, 실제 지배순이익은 5,143억.
+        out = parse([
+            row("CIS", "ifrs-full_ProfitLoss", "당기순손익", 5280, 6850),
+            row("CIS", self.PARENT, "지배기업 소유주지분", 6057, 7761),      # 계속영업이익의 귀속
+            row("CIS", self.MINORITY, "비지배지분", 138, 288),
+            row("CIS", "", "지배기업 소유주지분", 5142, 6562),               # 당기순손익의 귀속
+            row("CIS", "", "비지배지분", 138, 288),
+            NCI_ON_BS,
+        ])
+        self.assertEqual(out[2024]["net_income"], 5142 * M)
+        self.assertEqual(out[2023]["net_income"], 6562 * M)
+
+    def test_when_no_pair_adds_up_the_total_less_the_coded_minority_is_used(self):
+        # 실측(001140 · 2019년 보고서): 합계 −67 · 코드의 지배 −80 · 비지배 +5. 더하면 −75다.
+        out = parse([
+            row("CIS", "ifrs-full_ProfitLoss", "당기순이익", -67),
+            row("CIS", self.PARENT, "지배기업 소유주지분", -80),
+            row("CIS", self.MINORITY, "비지배지분", 5),
+            NCI_ON_BS,
+        ])
+        self.assertEqual(out[2024]["net_income"], -72 * M)
+
+    def test_a_coded_owners_row_stands_when_there_is_nothing_to_check_it_against(self):
+        out = parse([row("CIS", "ifrs-full_ProfitLoss", "당기순이익", 1000),
+                     row("CIS", self.PARENT, "지배기업 소유주지분", 700), NCI_ON_BS])
+        self.assertEqual(out[2024]["net_income"], 700 * M)
 
 
 if __name__ == "__main__":
