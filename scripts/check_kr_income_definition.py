@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import sys
@@ -191,8 +192,9 @@ def share_ratio(sh: dict) -> float | None:
 SPLIT_BAND = (2 / 3, 1.5)   # 보통주 수가 이 밖으로 달라졌으면 분할·병합·감자로 본다
 
 
-def share_rule(sh: dict, common_now: float) -> float | None:
-    """`S1` — 지금의 전 클래스 유통주식수. **비율이 아니라 절대 수에서 출발한다.**
+def share_basis(sh: dict, common_now: float) -> tuple[float, float] | None:
+    """`S1` — 지금의 (전 클래스 유통주식수, 전 클래스 발행주식수).
+    **비율이 아니라 절대 수에서 출발한다.**
 
     처음에는 `(유통 합계 ÷ 보통주 발행수)` 비율을 지금의 보통주 수에 곱했다(위 `share_ratio`).
     그 식은 결산일 뒤에 **자사주를 소각한** 회사에서 소각분을 두 번 뺀다 — 소각은 발행수와
@@ -213,13 +215,20 @@ def share_rule(sh: dict, common_now: float) -> float | None:
     other_issued = max(total - issued_c, 0.0)           # 우선주 등 다른 클래스의 발행수
     r = common_now / issued_c
     if not SPLIT_BAND[0] <= r <= SPLIT_BAND[1]:
-        out = floated * r
+        out, issued_all = floated * r, total * r
     elif r >= 1:
-        out = floated + (common_now - issued_c)
+        out, issued_all = floated + (common_now - issued_c), common_now + other_issued
     else:
-        out = min(floated, common_now + other_issued)
+        issued_all = common_now + other_issued
+        out = min(floated, issued_all)
     k = out / common_now
-    return float(out) if K_BOUNDS[0] <= k <= K_BOUNDS[1] else None
+    return (float(out), float(issued_all)) if K_BOUNDS[0] <= k <= K_BOUNDS[1] else None
+
+
+def share_rule(sh: dict, common_now: float) -> float | None:
+    """`share_basis`의 유통주식수만."""
+    got = share_basis(sh, common_now)
+    return got[0] if got else None
 
 
 def load_extra(raw_dart: Path, code: str, base_shares: float) -> dict | None:
@@ -236,8 +245,11 @@ def load_extra(raw_dart: Path, code: str, base_shares: float) -> dict | None:
             fin[c] = np.nan
     sh = json.loads(sh_p.read_text(encoding="utf-8")) if sh_p.exists() else {}
     k1r = share_ratio(sh)                                   # 처음 등록한 비율식
-    s1 = share_rule(sh, base_shares)                        # 소각을 가르는 규칙(위 참고)
+    basis = share_basis(sh, base_shares)                    # 소각을 가르는 규칙(위 참고)
+    s1 = basis[0] if basis else None
     k1 = s1 / base_shares if s1 else None
+    # φ = 유통수 ÷ 발행수(둘 다 전 클래스). 자기주식이 많을수록 1보다 작다.
+    phi = min(basis[0] / basis[1], 1.0) if basis and basis[1] > 0 else 1.0
     last = fin.dropna(subset=["net_income"]).iloc[-1] if fin["net_income"].notna().any() else None
     k2 = None
     if last is not None and base_shares and pd.notna(last.get("eps")) and last["eps"]:
@@ -245,19 +257,65 @@ def load_extra(raw_dart: Path, code: str, base_shares: float) -> dict | None:
         if ni and ni / last["eps"] > 0:
             k = (ni / last["eps"]) / base_shares
             k2 = float(k) if K_BOUNDS[0] <= k <= K_BOUNDS[1] else None
-    return {"fin": fin, "k1": k1, "k1r": k1r, "k2": k2, "fs": rows["fs"].iloc[0]}
+    return {"fin": fin, "k1": k1, "k1r": k1r, "k2": k2, "phi": phi, "fs": rows["fs"].iloc[0]}
 
 
 # ── 변형 만들기 ───────────────────────────────────────────────────────
-VARIANTS = {    # 이름: (순이익을 지배 기준으로?, 자본을 옛 연도까지 지배 기준으로?, 주식수 비율 열)
-    "현행 N0·S0": (False, False, None),
-    "N1만": (True, False, None),
-    "S1만": (False, False, "k1"),
-    "N1+S1": (True, False, "k1"),
-    "N1+S1 비율식(처음 등록한 식)": (True, False, "k1r"),
-    "N1+S2": (True, False, "k2"),
-    "N1+Q1+S1 (제안 전체)": (True, True, "k1"),
+PLAN_A = "N1+Q1+S1 (제안 전체)"                 # (가) EPS·BPS 모두 유통주식수
+PLAN_B = "N1+Q1+S1 · EPS만 발행수"              # (나) BPS는 유통수 · 회귀 PER을 곱하는 EPS는 발행수
+VARIANTS = {    # 이름: (순이익 지배?, 자본 전 연도 지배?, 주식수 비율 열, PER용 EPS만 발행수?)
+    "현행 N0·S0": (False, False, None, False),
+    "N1만": (True, False, None, False),
+    "S1만": (False, False, "k1", False),
+    "N1+S1": (True, False, "k1", False),
+    "N1+S1 비율식(처음 등록한 식)": (True, False, "k1r", False),
+    "N1+S2": (True, False, "k2", False),
+    PLAN_A: (True, True, "k1", False),
+    PLAN_B: (True, True, "k1", True),
 }
+
+# ── EPS의 분모: 유통수인가 발행수인가 ────────────────────────────────
+# 화면의 회귀 PER은 **네이버 PER**로 적합되고(`universe_multiples.collect_kr`), 네이버의
+# EPS는 `지배순이익 ÷ 발행주식수`다(자기주식을 안 뺀다 — `--answer-key`로 934곳 실측).
+# 그 배수를 `지배순이익 ÷ 유통주식수`에 곱하면 **학습한 EPS와 다른 정의의 EPS**에 곱하는
+# 것이고, 적정가가 종목마다 `발행수 ÷ 유통수`만큼 커진다. BPS는 네이버도 유통주식수라
+# PBR 다리와 ③ RIM은 이 문제와 무관하다.
+#
+# 그래서 (나)는 **회귀 PER을 곱하는 두 자리만** — ①의 PER 다리와 ⑤ — EPS를 발행수 기준으로
+# 바꾼다. 회귀에 넣는 ROE도 네이버가 준 `EPS ÷ BPS`(= 참 ROE × φ)라 같이 맞춘다.
+# 판정 코드를 다시 쓰지 않고 그 두 함수의 **입력만** φ로 갈아 끼운다.
+CUR = {"phi": 1.0}
+
+
+@contextlib.contextmanager
+def eps_on_issued(phi_by_code: dict | None):
+    """안에서 도는 `compute_valuation`이 PER용 EPS를 발행수 기준으로 쓰게 한다. None이면 그대로."""
+    if phi_by_code is None:
+        yield
+        return
+    from src.analysis import valuation as V
+    wf, nv, cv = V._warranted_fairs, V._normalized_value, bp.compute_valuation
+
+    def fairs(coef, mcap, sector, roe, eps, *rest, **kw):
+        ph = CUR["phi"]
+        return wf(coef, mcap, sector, roe * ph if roe is not None else None,
+                  eps * ph if eps is not None else None, *rest, **kw)
+
+    def normalized(fin, shares, equity, mcap, sector, coef):
+        ph = CUR["phi"]          # EPS = 이익 ÷ (주식수 ÷ φ) · ROE = 이익 ÷ (자본 ÷ φ)
+        return nv(fin, shares / ph if shares else shares,
+                  equity / ph if equity else equity, mcap, sector, coef)
+
+    def valuation(d, *a, **kw):
+        CUR["phi"] = phi_by_code.get(d.ticker, 1.0)
+        return cv(d, *a, **kw)
+
+    V._warranted_fairs, V._normalized_value, bp.compute_valuation = fairs, normalized, valuation
+    try:
+        yield
+    finally:
+        V._warranted_fairs, V._normalized_value, bp.compute_valuation = wf, nv, cv
+        CUR["phi"] = 1.0
 
 
 def variant_data(data: dict, extra: dict, parent: bool, eq_parent: bool,
@@ -318,6 +376,37 @@ def compare(base: pd.DataFrame, new: pd.DataFrame, name: str) -> pd.DataFrame:
     return pd.DataFrame({"d_fair": dfm, "v0": b["verdict"], "v1": n["verdict"]})
 
 
+def treasury_split(base: pd.DataFrame, plan_a: pd.DataFrame, plan_b: pd.DataFrame,
+                   phi: dict) -> None:
+    """(가) EPS도 유통수 대 (나) EPS만 발행수 — 전체와 자기주식이 많은 종목을 따로."""
+    b, ga, na = (x.set_index("code") for x in (base, plan_a, plan_b))
+    idx = b.index.intersection(ga.index).intersection(na.index)
+    ph = pd.Series(phi).reindex(idx).fillna(1.0)
+    pct = lambda x: f"{(np.exp(x) - 1) * 100:+6.1f}%"            # noqa: E731
+    print(f"\n════ EPS의 분모 — (가) 유통수 대 (나) 발행수 · 종목 {len(idx)}곳 ════")
+    print(f"발행÷유통: 중앙 {(1 / ph).median():.3f} · 기하평균 {np.exp(-np.log(ph).mean()):.3f} · "
+          f"자기주식 5% 이상 {(ph < 0.95).mean() * 100:.1f}% · 10% 이상 {(ph < 0.90).mean() * 100:.1f}% · "
+          f"20% 이상 {(ph < 0.80).mean() * 100:.1f}%")
+
+    def row(label: str, new: pd.DataFrame, old: pd.DataFrame, ids) -> None:
+        ok = (old.loc[ids, "fair_mid"] > 0) & (new.loc[ids, "fair_mid"] > 0)
+        d = np.log(new.loc[ids, "fair_mid"][ok] / old.loc[ids, "fair_mid"][ok])
+        moved = int((old.loc[ids, "verdict"] != new.loc[ids, "verdict"]).sum())
+        q = d.quantile([.05, .5, .95]) if len(d) else {.05: np.nan, .5: np.nan, .95: np.nan}
+        print(f"    {label:<22} 종합 적정가 5%={pct(q[.05])} 중앙={pct(q[.5])} 95%={pct(q[.95])}"
+              f" · 판정 이동 {moved}곳/{len(ids)}곳")
+
+    for label, mask in (("전체", ph > 0), ("자기주식 5% 이상", ph < 0.95),
+                        ("자기주식 10% 이상", ph < 0.90), ("자기주식 20% 이상", ph < 0.80)):
+        ids = idx[mask.to_numpy()]
+        if not len(ids):
+            continue
+        print(f"  ── {label} ({len(ids)}곳) ──")
+        row("(가) 대 현행", ga, b, ids)
+        row("(나) 대 현행", na, b, ids)
+        row("(가) 대 (나)", ga, na, ids)
+
+
 def panel_mode(args, raw_dart: Path) -> int:
     bp.RAW = args.backtest_dir / "raw"
     data = bp.load_all()
@@ -360,16 +449,21 @@ def panel_mode(args, raw_dart: Path) -> int:
 
     print("회귀 계수: " + ("변형마다 재적합(백테스트 조건)" if args.refit
                           else "현행 계수로 고정(화면 조건)"))
+    phi_map = {c: ex["phi"] for c, ex in extra.items()}
     for name in names:
+        spec = VARIANTS[name]
         refit_now = args.refit or name == names[0]
         bp.build_coefficients = capture if refit_now else (lambda snap: kept["coef"])
-        res[name] = bp.evaluate(t, variant_data(data, extra, *VARIANTS[name]), h)
+        with eps_on_issued(phi_map if spec[3] else None):
+            res[name] = bp.evaluate(t, variant_data(data, extra, *spec[:3]), h)
     bp.build_coefficients = fit
     base = res["현행 N0·S0"]
     dist = base["verdict"].value_counts().reindex(list(VERDICTS), fill_value=0)
     print(f"현행 판정 분포: {dist.to_dict()}")
     for name in names[1:]:
         compare(base, res[name], name)
+    if PLAN_A in res and PLAN_B in res:
+        treasury_split(base, res[PLAN_A], res[PLAN_B], phi_map)
     if args.out:
         keep = ["code", "verdict", "fair_mid", "price", "mcap", *[a for a in AXES if a in base]]
         pd.concat({k: v[[c for c in keep if c in v]].set_index("code")
@@ -589,9 +683,10 @@ def live_mode(args, raw_dart: Path) -> int:
         if ex is None:
             print(f"  {code}: 원문 없음 — kr_definition_fetch.py --codes {code}")
             continue
-        s1 = share_rule(json.loads((raw_dart / f"shares_{code}.json").read_text(encoding="utf-8")),
-                        d.shares_outstanding)
-        k = (s1 / d.shares_outstanding) if s1 else 1.0
+        basis = share_basis(json.loads((raw_dart / f"shares_{code}.json").read_text(encoding="utf-8")),
+                            d.shares_outstanding)
+        k = (basis[0] / d.shares_outstanding) if basis else 1.0
+        phi = min(basis[0] / basis[1], 1.0) if basis and basis[1] > 0 else 1.0
         ex["k1"] = k
         fin = d.financials.copy()
         p = ex["fin"]["ni_parent"].reindex(fin.index)
@@ -603,6 +698,9 @@ def live_mode(args, raw_dart: Path) -> int:
                                  shares_outstanding=d.shares_outstanding * k,
                                  market_cap=d.market_cap * k)
         (i0, v0), (i1, v1) = run(d), run(d1)
+        with eps_on_issued({}):          # (나) — PER을 곱하는 EPS만 발행수 기준
+            CUR["phi"] = phi
+            _, v2 = run(d1)
         m0, m1 = mids(v0), mids(v1)
         eq = d.latest("total_equity")
         f_last = ex["fin"].dropna(subset=["net_income"]).iloc[-1]
@@ -621,6 +719,9 @@ def live_mode(args, raw_dart: Path) -> int:
             a, b = m0.get(ax), m1.get(ax)
             row[f"Δ{ax}"] = (b / a - 1) if (a and b) else np.nan
         row["Δ종합"] = (v1.fair_mid / v0.fair_mid - 1) if (v0.fair_mid and v1.fair_mid) else np.nan
+        row["발행÷유통"] = 1 / phi
+        row["Δ종합(나)"] = (v2.fair_mid / v0.fair_mid - 1) if (v0.fair_mid and v2.fair_mid) else np.nan
+        row["판정(나)"] = v2.verdict
         # 곁가지 E — EV 다리에서 비지배지분을 빼면 그 다리 값이 얼마나 줄어드나
         nci = f_last.get("nci_equity")
         ev_leg = next((pp for pp in v1.relative_parts if pp.get("leg") == "ev_ebitda"), None)
@@ -649,6 +750,9 @@ def live_mode(args, raw_dart: Path) -> int:
     print("\n[적정가·판정 — N1+S1]")
     print(df[["ROE 현행", "ROE 고침", *[f"Δ{a}" for a in AXES], "Δ종합", "주가",
               "종합 현행", "종합 고침", "판정 현행", "판정 고침"]].to_string())
+    print("\n[EPS의 분모 — (가) 유통수(위 표의 Δ종합) 대 (나) EPS만 발행수]")
+    print(df[["발행÷유통", "Δ종합", "Δ종합(나)", "판정 고침", "판정(나)"]]
+          .rename(columns={"Δ종합": "Δ종합(가)", "판정 고침": "판정(가)"}).to_string())
     if "E: EV다리 변화" in df:
         print("\n[곁가지 E — EV/EBITDA 다리에서 비지배지분을 뺐을 때 그 다리의 변화]")
         print(df[["E: EV다리 변화"]].dropna().to_string())
