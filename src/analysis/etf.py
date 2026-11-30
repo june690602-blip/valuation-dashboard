@@ -6,7 +6,7 @@
 세 축(시간 프레이밍):
   ① 실시간 · 괴리   — 현재가 vs NAV 프리미엄/디스카운트. '제값(NAV)에 사고 있나'.
   ② 펀더멘털 · 상대 — 바스켓 PER·PBR·배당률을 벤치마크와 횡단면 비교. '자산군이 비싼가'.
-  ③ 역사적 · 배당밴드 — 배당수익률의 자기 5년 분위. '역사적으로 싼 구간인가'(높은 수익률=쌈).
+  ③ 역사적 · 배당밴드 — 배당수익률의 자기 4년 분위. '역사적으로 싼 구간인가'(높은 수익률=쌈).
      (과거 바스켓 PER 시계열은 무료 데이터에 없어, 실제 계산되는 배당수익률로 역사밴드를 만든다.)
 
 유형(category)별로 '주 신호'를 자동 분기한다:
@@ -53,9 +53,9 @@ class ETFResult:
     premium: float | None = None       # 현재가/NAV - 1  (+면 프리미엄=비싸게)
 
     div_yield: float | None = None      # 현재 배당수익률
-    div_pct: float | None = None        # 현재 수익률의 5년 내 백분위(0~100, 높을수록 고배당=쌈)
+    div_pct: float | None = None        # 현재 수익률의 4년 내 백분위(0~100, 높을수록 고배당=쌈)
     div_median: float | None = None
-    div_gap: float | None = None        # 현재수익률/5년중앙값 - 1 (+면 역사 대비 쌈)
+    div_gap: float | None = None        # 현재수익률/4년중앙값 - 1 (+면 역사 대비 쌈)
 
     basket_pe: float | None = None
     basket_pb: float | None = None
@@ -64,7 +64,7 @@ class ETFResult:
     pe_vs_bench: float | None = None    # 바스켓PER/벤치PER - 1 (+면 시장보다 비쌈)
     earnings_yield: float | None = None  # 1/바스켓PER (후행 이익수익률)
     erp: float | None = None            # 이익수익률 − 무위험이자율(10년 국채) = 금리 대비 초과 이익보상
-    rel_ratio_pct: float | None = None  # (ETF/벤치) 총수익 가격비율의 5년 퍼센타일(높을수록 시장 대비 비쌈)
+    rel_ratio_pct: float | None = None  # (ETF/벤치) 같은 잣대 가격비율의 5년 퍼센타일(높을수록 시장 대비 비쌈)
     stance: str | None = None           # 상대·역사 위치 ('5년 기준 비싼/싼/보통 구간입니다') — 적정가 아님
     stance_pos: float | None = None     # 0~100 (높을수록 비싼 구간) = rel_ratio_pct
     stance_reasons: list = field(default_factory=list)   # 상대 위치 근거 문구들
@@ -129,7 +129,11 @@ def _premium(d: ETFData) -> float | None:
 
 # ── ③ 배당수익률 역사밴드 ────────────────────────────────────────────
 def _dividend_band(d: ETFData):
-    """(현재수익률, 백분위0~100, 5년중앙값, gap) — 배당이력·가격으로 TTM 배당수익률 시계열을 만든다.
+    """(현재수익률, 백분위0~100, 4년중앙값, gap) — 배당이력·가격으로 TTM 배당수익률 시계열을 만든다.
+
+    창이 **4년**인 이유: 받는 시세가 5년이고 TTM(365일 합)은 첫 1년 동안 덜 찬다 — 그 구간을
+    넣으면 과거 수익률이 낮게 잡혀 현재가 '싼 구간'으로 기운다. 그래서 5년이 아니라 4년이고,
+    문구도 4년이라고 적는다(화면 문구가 5년이라고 말하던 것이 틀렸다).
 
     수익률이 자기 역사 대비 높으면(백분위↑) 가격이 상대적으로 싸다는 뜻.
     분모는 반드시 미조정 가격 — 수정종가를 쓰면 과거 수익률이 부풀려진다(models.actual_prices 참고).
@@ -191,13 +195,45 @@ def _tracking_error(d: ETFData) -> float | None:
     return float(active.std() * np.sqrt(252))
 
 
+# ── 벤치마크와 같은 잣대 ──────────────────────────────────────────────
+def _benchmark_is_price_index(d) -> bool:
+    """벤치마크가 배당을 빼고 잰 **가격지수**인가(추측 규칙 — 이 함수 하나에 가둔다).
+
+    ETFData에는 벤치마크가 가격지수인지 총수익(ETF 수정종가)인지 알려 주는 필드가 없다.
+    지금 provider 둘의 실제 선택으로 추정한다:
+      · 한국(kr_etf_provider._benchmark_for) — ^KS11·^GSPC·^IXIC·^N225·^HSI·000300.SS,
+        전부 가격지수다(배당 빠짐).
+      · 미국(etf_provider._benchmark_for) — VTI·AGG, ETF 수정종가라 총수익이다.
+    그래서 시장으로 가른다. provider가 벤치마크를 바꾸면 이 규칙도 틀어지므로, 데이터 계층이
+    '벤치마크 기준(price/total)' 필드를 직접 실어 주는 것이 바른 고침이다.
+    """
+    return getattr(d, "market", "") == "KR"
+
+
+def _etf_series_vs_bench(adjusted, raw, bench_is_price_index: bool):
+    """벤치마크와 같은 잣대의 ETF 시세 — 가격지수면 미조정 종가, 총수익이면 수정종가.
+
+    수정종가(배당 재투자) ÷ 가격지수(배당 빠짐)는 배당수익률만큼 꾸준히 올라, 지수를
+    완벽히 따라가는 ETF도 상대위치가 늘 5년 꼭대기(≈100)에 서고 1년 초과성과가 배당만큼
+    +로 잡힌다. 가격지수인데 미조정 종가가 없으면 같은 잣대가 없으므로 None —
+    틀린 '비싼 구간'보다 N/A가 낫다.
+    """
+    if not bench_is_price_index:
+        return adjusted
+    if raw is None or len(raw) == 0:
+        return None
+    return raw
+
+
 # ── 추세·52주 ────────────────────────────────────────────────────────
 def _trend(d: ETFData):
     """(52주저, 52주고, 밴드 내 위치, 1년 초과성과).
 
     52주 밴드는 신문·증권사와 같은 관례로 **실제 거래가격** 기준이다(수정종가로 잡으면
     배당이 많은 ETF의 저점이 실제보다 낮게 찍혀 현재가가 밴드 위쪽에 있는 것처럼 보인다
-    — 실측: TLT 16% → 3%). 반면 초과성과는 총수익 비교라 수정종가(prices)를 그대로 쓴다.
+    — 실측: TLT 16% → 3%). 초과성과는 벤치마크와 **같은 잣대**로 견준다 — 벤치마크가
+    총수익(미국 VTI·AGG)이면 수정종가, 가격지수(한국 ^KS11 등)면 미조정 종가
+    (`_etf_series_vs_bench`).
     """
     band_px = actual_prices(d)
     px = band_px.dropna() if band_px is not None else pd.Series(dtype=float)
@@ -207,10 +243,11 @@ def _trend(d: ETFData):
     w = px.tail(252)
     lo, hi = float(w.min()), float(w.max())
     pos = (last - lo) / (hi - lo) * 100 if hi > lo else None
-    # 초과성과는 총수익 기준이라 여기서만 수정종가(prices)를 쓴다 — 위 52주 밴드의
-    # 미조정 가격과 섞으면 배당만큼 수익률이 어긋나므로 시리즈를 따로 잡는다.
+    # 초과성과는 벤치마크와 같은 잣대로 — 총수익 벤치마크면 수정종가(prices), 가격지수면
+    # 미조정 종가. 위 52주 밴드(언제나 미조정)와는 이유가 달라 시리즈를 따로 잡는다.
     rel = None
-    tr = d.prices.dropna() if d.prices is not None else pd.Series(dtype=float)
+    etf_px = _etf_series_vs_bench(d.prices, d.prices_raw, _benchmark_is_price_index(d))
+    tr = etf_px.dropna() if etf_px is not None else pd.Series(dtype=float)
     ix = d.index_prices.dropna() if d.index_prices is not None else pd.Series(dtype=float)
     # 벤치마크가 자기 자신으로 폴백된 경우(benchmark_name 없음)는 초과성과가 항상 정확히 0이라,
     # '벤치마크를 완벽히 따라갔다'는 반대 뜻으로 읽힌다 — 비교 자체를 하지 않는다(_tracking_error와 동일).
@@ -226,14 +263,21 @@ def _trend(d: ETFData):
 
 # ── 상대 위치 (시장 대비 · 역사) ──────────────────────────────────────
 def _relative_ratio_pct(d) -> float | None:
-    """현재 (ETF/벤치마크) 총수익 가격비율이 자기 5년 분포에서 몇 퍼센타일인가(0~100).
+    """현재 (ETF/벤치마크) 가격비율이 자기 5년 분포에서 몇 퍼센타일인가(0~100).
 
     높을수록 시장 대비 역사적으로 비싼(많이 벌어진) 구간 — 자기참조라 '역사·상대 위치'로
     쓸 수 있다(적정가는 아님). 벤치마크가 자기 자신으로 폴백된 경우(benchmark_name 없음)는
-    비율이 상수라 의미 없어 None(_trend·_tracking_error와 동일 가드)."""
-    if not d.benchmark_name or d.prices is None or d.index_prices is None:
+    비율이 상수라 의미 없어 None(_trend·_tracking_error와 동일 가드).
+
+    분자·분모는 같은 잣대여야 한다 — 총수익 벤치마크(미국)면 수정종가, 가격지수(한국)면
+    미조정 종가(`_etf_series_vs_bench`). 수정종가 ÷ 가격지수는 지수를 완벽히 따라가는
+    ETF도 배당만큼 비율이 올라 늘 꼭대기(시뮬레이션 평균 99.9)에 선다."""
+    if not d.benchmark_name or d.index_prices is None:
         return None
-    df = pd.concat([d.prices.rename("e"), d.index_prices.rename("b")], axis=1).dropna()
+    etf_px = _etf_series_vs_bench(d.prices, d.prices_raw, _benchmark_is_price_index(d))
+    if etf_px is None:
+        return None
+    df = pd.concat([etf_px.rename("e"), d.index_prices.rename("b")], axis=1).dropna()
     if len(df) < 252:
         return None
     ratio = (df["e"] / df["b"]).replace([np.inf, -np.inf], np.nan).dropna()
@@ -280,7 +324,7 @@ def _dividend_lead(pct: float) -> str:
 def _verdict_dividend(gap: float) -> str:
     """gap = 현재수익률/중앙값 - 1 (+면 역사 대비 수익률↑=쌈).
 
-    자기 5년 배당수익률 분포 안에서의 **위치**이지 적정가 대비 판단이 아니다.
+    자기 4년 배당수익률 분포 안에서의 **위치**이지 적정가 대비 판단이 아니다.
     _dividend_lead와 같은 어휘 계열을 쓴다(R3 용어집)."""
     return ("역사적으로 싼 구간(수익률 상단)" if gap >= 0.15 else
             "다소 싼 구간" if gap >= 0.05 else
@@ -352,8 +396,8 @@ def compute_etf(d: ETFData, rf: float | None = None) -> ETFResult:
         lead3 = (f"배당이 {cur:.2%}로 미미해 이 축은 판단에서 빼세요" if weak3
                  else _dividend_lead(pct))
         r.axes.append(ETFAxis("dividend", "③ 역사적 · 배당수익률 밴드",
-                              f"배당수익률 {cur:.2%} · 5년 밴드 {band}",
-                              "자기 5년 배당수익률 분포에서 지금의 위치 — 수익률이 낮다는 건 "
+                              f"배당수익률 {cur:.2%} · 4년 밴드 {band}",
+                              "자기 4년 배당수익률 분포에서 지금의 위치 — 수익률이 낮다는 건 "
                               "그만큼 가격이 높다는 뜻입니다.",
                               pos=100.0 - pct, lead=lead3, weak=weak3))
     else:
