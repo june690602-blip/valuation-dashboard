@@ -50,7 +50,8 @@ from src.analysis import epv as epv_mod                              # noqa: E40
 from src.analysis import valuation as val_mod                        # noqa: E402
 from src.data.opendart import (_dart_financials_df, _fetch_report,   # noqa: E402
                                _parse_report, get_api_key,
-                               get_corp_code_map)
+                               get_corp_code_map,
+                               settle_attribution)
 from src.data.universe import get_kr_listing                         # noqa: E402
 
 # OpenDART 구조화 재무의 시작 연도. 2015년 보고서가 2013년치를 담는다(당기·전기·전전기).
@@ -95,6 +96,8 @@ def _deep_frame(key: str, corp: str) -> tuple[pd.DataFrame, int, float]:
                     slot[c] = v
     df = pd.DataFrame.from_dict(data, orient="index").sort_index() if data else pd.DataFrame()
     if not df.empty:
+        # 주주 몫을 못 가려낸 해는 `_parse_report`가 비워 둔다 — 제품 경로와 같이 총액으로 메운다.
+        df, _unresolved = settle_attribution(df)
         mask = pd.Series(False, index=df.index)
         for c in ("revenue", "total_assets", "net_income"):
             if c in df.columns:

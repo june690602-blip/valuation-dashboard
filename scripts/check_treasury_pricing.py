@@ -35,6 +35,7 @@ import src.data.opendart as od                                        # noqa: E4
 from src.data import ca_bundle                                        # noqa: E402
 from src.data.kr_shares import share_basis                            # noqa: E402
 from src.data.naver import fetch_naver_fundamental                    # noqa: E402
+from src.data.universe_multiples import LEG_BOUNDS                    # noqa: E402
 from src.data.universe import get_kr_listing                          # noqa: E402
 
 ca_bundle.install()
@@ -90,8 +91,18 @@ def collect(have: Path, store: Path) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("code")
 
 
-def fit_theta(df: pd.DataFrame, leg: str) -> dict | None:
-    """화면의 설계행렬 + x 한 열. θ와 표준오차(HC1 · 고전)를 낸다."""
+def fit_theta(df: pd.DataFrame, leg: str, bounded: bool = True) -> dict | None:
+    """화면의 설계행렬 + x 한 열. θ와 표준오차(HC1 · 고전)를 낸다.
+
+    `bounded`: 화면 계수가 적합 전에 거는 배수 범위(`LEG_BOUNDS` — PER 1~200 · PBR 0.05~20)를
+    건다. **처음 잰 것은 이것을 빼먹었다** — 사전등록이 "`_prep`·`_design_matrix`를 그대로
+    부른다"고만 적어 그대로 했는데, 화면은 그 앞에서 범위 밖 배수를 버린다
+    (`build_coefficients`). 등록한 그대로의 값도 함께 낸다(`bounded=False`).
+    """
+    if bounded:
+        lo, hi = LEG_BOUNDS[leg]
+        v = pd.to_numeric(df[leg], errors="coerce")
+        df = df[(v > lo) & (v < hi)]
     d = W._prep(df.rename(columns={leg: "multiple"}))
     if d is None:
         return None
@@ -130,9 +141,14 @@ def main() -> int:
     ap.add_argument("--store", type=Path, default=ROOT / "data" / "backtest" / "shares_theta",
                     help="이번에 새로 받은 주식총수현황을 둘 폴더")
     ap.add_argument("--out", type=Path, help="종목별 표본을 CSV로 남긴다")
+    ap.add_argument("--sample", type=Path,
+                    help="`--out`으로 남겨 둔 표본으로 다시 잰다(네트워크 없음)")
     args = ap.parse_args()
 
-    df = collect(args.raw_dart, args.store)
+    if args.sample:
+        df = pd.read_csv(args.sample, dtype={"code": str}).set_index("code")
+    else:
+        df = collect(args.raw_dart, args.store)
     if args.out:
         df.to_csv(args.out, encoding="utf-8-sig")
     got = df["x"].notna()
@@ -143,22 +159,25 @@ def main() -> int:
         f"{int(p * 100)}% 이상 {int((treasury >= p).sum()):,}곳" for p in (0.01, 0.05, 0.10, 0.20))
           + f" · 발행÷유통 기하평균 {float(np.exp(use['x'].mean())):.4f}")
 
-    out = {}
-    print(f"\n{'식':<10}{'표본':>7}{'θ':>9}{'SE(HC1)':>10}{'SE(고전)':>10}{'95% 구간':>20}   판정")
-    for leg, shift, label in (("per", 0.0, "PER"), ("pbr", 1.0, "PBR 계수+1")):
-        r = fit_theta(use, leg)
-        if r is None:
-            print(f"{label:<10} 적합 실패(표본 부족 또는 랭크)")
-            continue
-        th, lo, hi = r["theta"] + shift, r["lo"] + shift, r["hi"] + shift
-        out[leg] = verdict(lo, hi)
-        print(f"{label:<10}{r['n']:>7,}{th:>9.3f}{r['se']:>10.3f}{r['se_classic']:>10.3f}"
-              f"{f'[{lo:+.3f}, {hi:+.3f}]':>20}   {out[leg]}"
-              f"   (잔차 SD {r['resid_sd']:.3f} · x SD {r['x_sd']:.4f})")
-    if len(out) == 2:
-        clash = {out["per"], out["pbr"]} == {"(가) 유통주식수", "(나) 발행주식수"}
-        final = "못 가른다 (두 식이 반대 결론)" if clash else out["per"]
-        print(f"\n사전등록 판정(PER 식 기준 · 두 식이 반대면 '못 가른다'): {final}")
+    for bounded, title in ((True, "화면과 같은 배수 범위(LEG_BOUNDS)를 건 것"),
+                           (False, "등록한 그대로 — 범위를 걸지 않은 것")):
+        out = {}
+        print(f"\n[{title}]")
+        print(f"{'식':<10}{'표본':>7}{'θ':>9}{'SE(HC1)':>10}{'SE(고전)':>10}{'95% 구간':>20}   판정")
+        for leg, shift, label in (("per", 0.0, "PER"), ("pbr", 1.0, "PBR 계수+1")):
+            r = fit_theta(use, leg, bounded=bounded)
+            if r is None:
+                print(f"{label:<10} 적합 실패(표본 부족 또는 랭크)")
+                continue
+            th, lo, hi = r["theta"] + shift, r["lo"] + shift, r["hi"] + shift
+            out[leg] = verdict(lo, hi)
+            print(f"{label:<10}{r['n']:>7,}{th:>9.3f}{r['se']:>10.3f}{r['se_classic']:>10.3f}"
+                  f"{f'[{lo:+.3f}, {hi:+.3f}]':>20}   {out[leg]}"
+                  f"   (잔차 SD {r['resid_sd']:.3f} · x SD {r['x_sd']:.4f})")
+        if len(out) == 2:
+            clash = {out["per"], out["pbr"]} == {"(가) 유통주식수", "(나) 발행주식수"}
+            final = "못 가른다 (두 식이 반대 결론)" if clash else out["per"]
+            print(f"사전등록 판정(PER 식 기준 · 두 식이 반대면 '못 가른다'): {final}")
     return 0
 
 
