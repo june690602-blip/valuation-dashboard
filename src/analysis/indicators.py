@@ -159,6 +159,28 @@ def _roic_series(fin: pd.DataFrame, market: str) -> pd.Series:
     return roic.dropna()
 
 
+def _latest_whole(d: CompanyData, whole: str, owners: str) -> float | None:
+    """회사 전체 값(비지배지분 포함). 없으면 주주 몫으로 물러난다 — ADR-0057.
+
+    **기간을 섞지 않는다.** TTM에 주주 몫은 있는데 회사 전체 값이 없으면, `latest()`가 연간
+    값으로 내려가 TTM 매출·자산과 다른 기간의 이익을 짝짓게 된다. 그때는 같은 기간의 주주
+    몫을 쓴다 — 비지배지분만큼의 차이가 기간 불일치보다 작고 방향을 안다.
+    """
+    ttm = d.ttm
+    has = lambda col: ttm is not None and col in ttm.index and pd.notna(ttm[col])   # noqa: E731
+    if has(owners) and not has(whole):
+        return d.latest(owners)
+    value = d.latest(whole)
+    return value if value is not None else d.latest(owners)
+
+
+def _whole_series(fin: pd.DataFrame, whole: str, owners: str) -> pd.Series:
+    """연도별 회사 전체 값. 그 해 값이 없으면 주주 몫으로 메운다."""
+    if whole not in fin.columns:
+        return fin[owners]
+    return fin[whole].where(fin[whole].notna(), fin[owners])
+
+
 def compute_indicators(d: CompanyData) -> Indicators:
     ind = Indicators()
     fin, mcap, price = d.financials, d.market_cap, d.price
@@ -169,6 +191,10 @@ def compute_indicators(d: CompanyData) -> Indicators:
     fcf = d.latest("fcf")
     ocf = d.latest("ocf")
     ni = d.latest("net_income")
+    # 주주 몫(`ni`·`equity`)은 주가·주당 값·ROE와 짝짓고, 회사 전체 값은 자산·매출·부채·
+    # 현금흐름과 짝짓는다(ADR-0057). 분자와 분모가 같은 쪽을 봐야 한다.
+    ni_whole = _latest_whole(d, "net_income_total", "net_income")
+    equity_whole = _pos(_latest_whole(d, "equity_total", "total_equity"))
     oi = d.latest("operating_income")
     # 차입금·현금은 '없음(0)'과 '못 받음(None)'을 가른다. `or 0.0`으로 뭉개면 차입금 결측이
     # EV를 줄여 EV/EBITDA가 싸 보이고 순차입금이 음수(=순현금)로 찍힌다 — 한국은 차입금을
@@ -180,7 +206,9 @@ def compute_indicators(d: CompanyData) -> Indicators:
     per = _safe_div(price, eps)
     pbr = _safe_div(mcap, equity)
     psr = _safe_div(mcap, revenue)
-    ev = mcap + net_debt if net_debt is not None and mcap is not None else None
+    # EV는 회사 전체에 대한 청구권의 합이다 — 비지배지분도 들어간다(야후 EV와 같은 정의).
+    minority = max(equity_whole - equity, 0.0) if equity_whole and equity else 0.0
+    ev = mcap + net_debt + minority if net_debt is not None and mcap is not None else None
     ev_ebitda = _safe_div(ev, ebitda) if ebitda else None
     p_fcf = _safe_div(mcap, _pos(fcf))
     div_yield = d.official.get("DIV")
@@ -202,10 +230,10 @@ def compute_indicators(d: CompanyData) -> Indicators:
 
     ind.profitability = {
         "roe": _safe_div(ni, avg_equity),
-        "roa": _safe_div(ni, avg_assets),
+        "roa": _safe_div(ni_whole, avg_assets),
         "gross_margin": _safe_div(gp, revenue),
         "op_margin": _safe_div(oi, revenue),
-        "net_margin": _safe_div(ni, revenue),
+        "net_margin": _safe_div(ni_whole, revenue),
     }
 
     # ── ③ 성장성 ──────────────────────────────────────────────────
@@ -221,7 +249,7 @@ def compute_indicators(d: CompanyData) -> Indicators:
     ca, cl = d.latest("current_assets"), d.latest("current_liabilities")
     int_exp = _pos(d.latest("interest_expense"))
     ind.stability = {
-        "debt_ratio": _safe_div(liabilities, equity),          # 한국식 부채비율(부채총계/자본총계)
+        "debt_ratio": _safe_div(liabilities, equity_whole),    # 한국식 부채비율(부채총계/자본총계)
         "current_ratio": _safe_div(ca, cl),
         "interest_coverage": _safe_div(oi, int_exp) if int_exp else None,
         "net_debt_ebitda": _safe_div(net_debt, ebitda) if ebitda else None,
@@ -231,7 +259,7 @@ def compute_indicators(d: CompanyData) -> Indicators:
     ind.cashflow = {
         "ocf": ocf, "fcf": fcf,
         "fcf_yield": _safe_div(fcf, mcap),
-        "ocf_ni": _safe_div(ocf, _pos(ni)),
+        "ocf_ni": _safe_div(ocf, _pos(ni_whole)),
     }
 
     # ── 연도별 시계열 (차트용) ─────────────────────────────────────
@@ -240,8 +268,10 @@ def compute_indicators(d: CompanyData) -> Indicators:
                 "total_debt", "cash"):
         s[col] = fin[col].dropna()
     s["op_margin"] = (fin["operating_income"] / fin["revenue"]).dropna()
-    s["net_margin"] = (fin["net_income"] / fin["revenue"]).dropna()
-    s["debt_ratio"] = (fin["total_liabilities"] / fin["total_equity"]).dropna()
+    s["net_margin"] = (_whole_series(fin, "net_income_total", "net_income")
+                       / fin["revenue"]).dropna()
+    s["debt_ratio"] = (fin["total_liabilities"]
+                       / _whole_series(fin, "equity_total", "total_equity")).dropna()
     s["current_ratio"] = (fin["current_assets"] / fin["current_liabilities"]).dropna()
     # 연도별 ROE (평균자본 기준)
     eq = fin["total_equity"]
