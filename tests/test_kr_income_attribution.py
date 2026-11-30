@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -170,11 +171,11 @@ class AssemblyTests(unittest.TestCase):
             return {"list": rows, "_fs": "CFS"} if rows else None
 
         cmap = pd.DataFrame({"corp_code": ["00000001"]}, index=["000000"])
-        today = mock.Mock(**{"today.return_value": mock.Mock(year=2026)})
+        clock = mock.Mock(**{"date.today.return_value": mock.Mock(year=2026)})
         with mock.patch.object(od, "get_api_key", return_value="k"), \
                 mock.patch.object(od, "get_corp_code_map", return_value=cmap), \
                 mock.patch.object(od, "_fetch_report", side_effect=fake_fetch), \
-                mock.patch.object(od._dt, "date", today):
+                mock.patch.object(od, "_dt", clock):
             return od._dart_financials_df.__wrapped__("000000")
 
     def test_years_nobody_resolved_take_the_total_and_are_listed(self):
@@ -190,6 +191,28 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(df.at[2022, "net_income_total"], 800 * M)
         self.assertEqual(df.at[2025, "net_income"], 1000 * M)      # 못 가려낸 해 — 총액으로
         self.assertEqual(df.attrs["ni_unresolved"], [2023, 2024, 2025])
+
+    def test_a_frame_cached_under_the_old_definition_is_not_served(self):
+        # 정의가 바뀌기 전에 저장된 캐시(순이익 = 회사 전체)를 그대로 읽으면 하루 동안 —
+        # 원천이 실패하면 만료된 뒤에도 — 옛 정의와 새 정의가 섞인다.
+        import tempfile
+        from src.data import cache
+
+        old = pd.DataFrame({"net_income": [1000.0 * M], "revenue": [1.0]}, index=[2025])
+        rows = [row("IS", "ifrs-full_ProfitLoss", "당기순이익", 1000),
+                row("IS", "ifrs-full_ProfitLossAttributableToOwnersOfParent",
+                    "지배기업 소유주지분", 700),
+                row("BS", "ifrs-full_Assets", "자산총계", 10)]
+
+        def fake_fetch(key, corp, year, fs_div=None):
+            return {"list": rows, "_fs": "CFS"} if year == 2025 else None
+
+        cmap = pd.DataFrame({"corp_code": ["00000001"]}, index=["000000"])
+        clock = mock.Mock(**{"date.today.return_value": mock.Mock(year=2026)})
+        with tempfile.TemporaryDirectory() as tmp,                 mock.patch.object(cache, "CACHE_DIR", Path(tmp)),                 mock.patch.object(od, "get_api_key", return_value="k"),                 mock.patch.object(od, "get_corp_code_map", return_value=cmap),                 mock.patch.object(od, "_fetch_report", side_effect=fake_fetch),                 mock.patch.object(od, "_dt", clock):
+            old.to_parquet(Path(tmp) / f"{cache._key('dart_fin', ('000000',), {})}.parquet")
+            df = od._dart_financials_df("000000")
+        self.assertEqual(df.at[2025, "net_income"], 700 * M)
 
     def test_unresolved_years_reach_the_user_as_a_warning(self):
         df = pd.DataFrame({"net_income": [1000.0], "revenue": [1.0]}, index=[2025])

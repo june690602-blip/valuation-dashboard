@@ -388,7 +388,10 @@ def _report_years(base: int) -> list[int]:
     return [base - YEARS_PER_REPORT * i for i in range(n)]
 
 
-@file_cache("dart_fin", ttl_hours=24)
+# 캐시 이름의 `_v2` — 열의 **정의**가 바뀌었다(ADR-0057: net_income·total_equity가 지배주주
+# 몫이 됐다). 이름을 그대로 두면 옛 정의로 저장된 프레임이 하루 동안, 원천이 실패하면 만료된
+# 뒤에도 그대로 나와 두 정의가 섞인다. 정의를 또 바꾸면 이 번호도 올릴 것.
+@file_cache("dart_fin_v2", ttl_hours=24)
 def _dart_financials_df(stock_code: str) -> pd.DataFrame:
     """DART 연간 재무제표 → 표준 스키마 DataFrame (index=회계연도, 과거→최신). 캐시용."""
     key = get_api_key()

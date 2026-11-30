@@ -110,11 +110,11 @@ class GetShareTotalsTests(unittest.TestCase):
             return mock.Mock(**{"json.return_value": body})
 
         cmap = pd.DataFrame({"corp_code": ["00164779"]}, index=["000660"])
-        today = mock.Mock(**{"today.return_value": mock.Mock(year=2026)})
+        clock = mock.Mock(**{"date.today.return_value": mock.Mock(year=2026)})
         with mock.patch.object(ks, "get_api_key", return_value="k"), \
                 mock.patch.object(ks, "get_corp_code_map", return_value=cmap), \
                 mock.patch.object(ks.requests, "get", side_effect=fake_get), \
-                mock.patch.object(ks._dt, "date", today):
+                mock.patch.object(ks, "_dt", clock):
             rows = ks._share_totals.__wrapped__("000660")
         self.assertEqual(calls, ["2025", "2024"])
         self.assertEqual(rows, HYNIX)                       # 쓰는 네 칸만 남긴다
