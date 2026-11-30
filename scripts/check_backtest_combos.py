@@ -1,11 +1,17 @@
-"""어느 조합이 맞았나 — 사전등록한 후보 14개만 채점한다.
+"""어느 조합이 맞았나 — 사전등록한 후보만 채점한다.
 
     python scripts/check_backtest_combos.py
     python scripts/check_backtest_combos.py --full     # 분할 안 한 전체기간도 함께
+    python scripts/check_backtest_combos.py --market US --data-root <raw가 있는 data 폴더>
 
-사전등록: `docs/review/B1-백테스트-사전등록.md` §3·§4·§5.
+사전등록: `docs/review/B1-백테스트-사전등록.md` §3·§4·§5, 그리고 기준선은
+`docs/review/2026-11-30-기준선-사전등록.md`.
 **이 파일은 거기 적힌 후보만 잰다.** 새 후보를 넣고 싶으면 사전등록 문서를 먼저 고치고
 왜 고치는지를 ADR에 남긴다(ADR-0024가 그 전례다).
+
+**맨 위에 찍는 것이 화면의 판정이다**(①③⑤ · ADR-0035). 아래 'B1 옛 4축'은 ADR-0028이
+*"현행 4축"*이라 부르며 헤드라인으로 삼았던 계산이고, ②가 판정에서 빠진 뒤로는 화면이
+쓰지 않는다 — 이름이 낡은 채로 남아 문서가 화면에 없는 계산의 숫자를 인용하고 있었다.
 
 채점(사전등록 §3)
 -----------------
@@ -31,19 +37,27 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.stdout.reconfigure(encoding="utf-8")
 
+import backtest_baseline as BL                                          # noqa: E402
 from src.analysis import valuation as V                                 # noqa: E402
 from src.analysis.valuation import METHOD_WEIGHTS                       # noqa: E402
 
-DATA = ROOT / "data" / "backtest"
+DATA = ROOT / "data" / "backtest"       # main()이 시장·--data-root에 맞춰 덮어쓴다 (읽는 곳)
+OUT = DATA                              # 시점별 원자료 CSV를 쓰는 곳 — **언제나 이 작업 트리**
 
 REL, BAND, RIM, NORM, EPV = ("업종 상대가치", "역사적 밴드", "수익가치(RIM)",
                              "정규화 이익", "EPV")
 AXES = (REL, BAND, RIM, NORM, EPV)
 SHORT = {REL: "①상대", BAND: "②밴드", RIM: "③RIM", NORM: "⑤정규", EPV: "EPV"}
 
-W = {m: METHOD_WEIGHTS[m] for m in (REL, BAND, RIM, NORM)}   # 25/25/15/25
+W = {m: METHOD_WEIGHTS[m] for m in (REL, BAND, RIM, NORM)}   # 25/25/15/25 — **옛 4축**
+VERDICT_W = BL.verdict_weights()                              # ①③⑤ — 화면이 지금 쓰는 것
+# ADR-0028은 이 조합을 "B1 현행 4축"이라 불렀다. ADR-0035가 ②를 판정에서 뺀 뒤로는
+# '현행'이 아니다 — 후보 번호(B1)는 사전등록의 것이라 그대로 두고 이름만 사실에 맞춘다.
+B1 = "B1 옛 4축(②포함)"
+SCREEN = "V  판정 ①③⑤(화면)"
 IN_SAMPLE = (2017, 2018, 2019, 2020)                          # 사전등록 §4
 OUT_SAMPLE = (2021, 2022, 2023, 2024, 2025)
 N_QUANTILE = 5
@@ -92,21 +106,31 @@ CANDIDATES = {
     "A4 ⑤정규 단독":      _plain({NORM: 1.0}),
     "A5 EPV 단독":        _plain({EPV: 1.0}),
     # 5-B 어떻게 묶나 (질문 2)
-    "B1 현행 4축":        _plain(W),
-    "B2 현행 동일가중":    _plain({m: 1.0 for m in W}),
+    B1:                   _plain(W),
+    "B2 옛 4축 동일가중":  _plain({m: 1.0 for m in W}),
     "B3 ①⑤통합+②③":     _merged_rel_norm,
     "B4 절대가치 강화":    _plain({**W, RIM: W[RIM] * 2}),
     "B5 EPV추가 5축":     _plain({**W, EPV: W[RIM]}),
     "B6 ②③만(옛 백테)":  _plain({BAND: W[BAND], RIM: W[RIM]}),
 }
 CANDIDATE_COUNT_NOTE = ("A 5개 + B 6개 + C 3개(변형 패널) + F 3개(개정 4) = **17개**를 봤다. "
-                        "후보가 많을수록 우연히 잘 맞는 것이 하나는 나온다.")
+                        "후보가 많을수록 우연히 잘 맞는 것이 하나는 나온다. "
+                        "기준선 2개(1/PBR · E/P)는 2026-11-30 사전등록으로 따로 걸었다.")
+
+# ── 화면의 판정과 기준선 (사전등록 2026-11-30) ───────────────────────
+# 기준선은 '괴리율'이 아니라 배수의 역수다. IC와 분위는 순위만 쓰므로 그대로 선다.
+HEADLINE = {
+    SCREEN:            _plain(VERDICT_W),
+    "BL1 1/PBR 단독":  lambda row: row.get(BL.PBR),
+    "BL2 E/P 단독":    lambda row: row.get(BL.EP),
+}
 
 # ── 사후 관찰 — **사전등록 밖이다** ─────────────────────────────────
 # 결과를 보고 만든 후보다. 여기 두는 이유는 숨기지 않기 위해서지 채택하려는 것이 아니다.
 # 채택하면 그것이 정확히 사전등록이 막으려던 과최적화다. 다음 표본에서 **미리 등록해**
 # 확인할 것 — 그때까지 이 줄들은 '가설'이지 '결과'가 아니다.
 POSTHOC = {
+    # P1은 ADR-0035로 **화면의 판정이 됐다** — 위 SCREEN과 같은 계산이다(같은 숫자가 나와야 한다).
     "P1 ①③⑤ (②를 뺌)": _plain({REL: W[REL], RIM: W[RIM], NORM: W[NORM]}),
     "P2 ①⑤ 만": _plain({REL: W[REL], NORM: W[NORM]}),
     "P3 ①③⑤+EPV": _plain({REL: W[REL], RIM: W[RIM], NORM: W[NORM], EPV: W[RIM]}),
@@ -119,10 +143,16 @@ POSTHOC = {
 #
 # 분모로 나눠 쓰는 이유: `fscore_max`가 9·8·7로 섞인다(실측 2025년 644/183/31).
 # 6/9와 6/8을 같은 값으로 두면 데이터가 얇은 종목이 체계적으로 낮은 점수를 받는다.
-# 가장 좋은 판정 = VERDICTS[0]. 손으로 적지 않는다 — ADR-0042가 5등급을 3등급으로
-# 줄이면서 옛 이름("크게 저평가")이 어디에도 없는 값이 됐고, 그러면 이 바구니가
-# **조용히 빈 채로** F2 가설을 "표본 없음"으로 통과시킨다.
-BIG_UNDER = V.VERDICTS[0]          # 옛 5등급에서는 "크게 저평가"(표본의 42% · ADR-0028)
+# **F2의 바구니는 둘이고 서로 다른 것이다.**
+#   · 사전등록(개정 4)이 못 박은 것 — 옛 5등급의 "크게 저평가". 패널의 `verdict` 열이
+#     바로 그 옛 라벨이므로(패널은 ADR-0042 이전 코드로 지었다) 그 열에서 읽는다.
+#   · 화면이 지금 쓰는 최상위 등급 — `VERDICTS[0]`("저평가" · 로그 괴리율 ≥ 0.897).
+#     괴리율로 **다시 판정해서** 얻는다(`BL.verdict_now`).
+# 여기 `BIG_UNDER = VERDICTS[0]` 한 줄이 있었다. 이름을 손으로 적지 않으려던 것인데,
+# 옛 라벨이 든 열을 **새 이름으로** 걸러서 "크게 저평가"(2,666행) 대신 옛 "저평가"
+# (574행 · 시점당 34~70행)에서 F2가 돌았고, 바구니가 얇아 잴 수 없는 것을 '실패'로 찍었다.
+LEGACY_BIG_UNDER = "크게 저평가"   # 개정 4의 바구니 (표본의 42% · ADR-0028)
+TOP_NOW = V.VERDICTS[0]            # 지금 화면의 최상위 등급 — 참고로만 잰다
 FS_HIGH, FS_LOW = (7, 9), (0, 3)   # 사전등록 개정 4가 못 박은 바구니. **고치지 않는다**
 FS_MIN_BUCKET = 15                 # 한쪽 바구니가 이보다 얇으면 그 시점은 못 잰다
 
@@ -173,16 +203,18 @@ FSCORE_CANDIDATES = {
 }
 
 
-def fscore_within_verdict(panel: pd.DataFrame, verdict: str = BIG_UNDER) -> pd.DataFrame:
+def fscore_within_verdict(panel: pd.DataFrame, in_bucket: pd.Series) -> pd.DataFrame:
     """**F2 — 핵심 가설.** 같은 판정 바구니 안에서 F-Score가 수익률을 가르나.
 
     사전등록 개정 4: *"'크게 저평가' 안 F-Score 상위(7~9) − 하위(0~3) 수익률 차
     ≥ +3.0%p 이고 t > 2"*. 바구니는 **원점수**로 자른다 — 개정 4가 그렇게 적었다.
     분모가 섞이는 문제는 비율 기준 결과를 나란히 내서 드러낸다.
+
+    `in_bucket`은 어느 행이 그 바구니인지다 — 라벨 이름을 여기서 고르지 않는다.
     """
     rows = []
     for t, sub in panel.groupby("date"):
-        b = sub[(sub["verdict"] == verdict) & sub["fwd_12m"].notna()
+        b = sub[in_bucket.loc[sub.index] & sub["fwd_12m"].notna()
                 & sub["fscore"].notna()]
         hi = b[b["fscore"].between(*FS_HIGH)]["fwd_12m"]
         lo = b[b["fscore"].between(*FS_LOW)]["fwd_12m"]
@@ -291,6 +323,40 @@ def drop_high_drift(panel: pd.DataFrame, limit: float) -> pd.DataFrame:
     return out
 
 
+def _print_f2(fv: pd.DataFrame, bucket: str, floor: float) -> bool | None:
+    """F2 표 하나. 통과 여부를 돌려주되, **잴 수 없으면 None**이다(False가 아니다)."""
+    out = fv[fv["year"].isin(OUT_SAMPLE)]
+    vals = out["diff"].to_numpy(float)
+    vals = vals[np.isfinite(vals)]
+    print(f"\n[F2] {bucket}")
+    print(f"{'시점':<12}{'바구니':>7}{'상위n':>7}{'하위n':>7}"
+          f"{'상위수익':>10}{'하위수익':>10}{'차':>9}")
+    print("─" * 62)
+    for r in fv.itertuples():
+        mark = "" if r.year in OUT_SAMPLE else "  (선택)"
+        hi = f"{r.ret_hi:>9.1%}" if np.isfinite(r.ret_hi) else "        —"
+        lo = f"{r.ret_lo:>9.1%}" if np.isfinite(r.ret_lo) else "        —"
+        df_ = f"{r.diff:>8.1%}" if np.isfinite(r.diff) else "       —"
+        print(f"{str(r.date.date()):<12}{r.n_bucket:>7}{r.n_hi:>7}{r.n_lo:>7}"
+              f"{hi}{lo}{df_}{mark}")
+    if not len(vals):
+        print(f"\n  검증기간에 상위·하위 바구니가 둘 다 {FS_MIN_BUCKET}행 이상인 시점이 없다"
+              " — **잴 수 없다**")
+        return None
+    diff, tval = float(vals.mean()), _t_stat(vals)
+    print(f"\n  검증기간 평균 차 {diff:+.1%} · t {tval:.2f} · {len(vals)}시점 중"
+          f" {int((vals > 0).sum())}개 양(+)"
+          f"  (바구니 안 IC 평균 {np.nanmean(out['ic_in_bucket']):.3f})")
+    print(f"  통과 조건: 차 ≥ {floor:.1%} 이고 t > 2  "
+          f"(바구니 {FS_HIGH[0]}~{FS_HIGH[1]}점 vs {FS_LOW[0]}~{FS_LOW[1]}점, 개정 4가 못 박은 그대로)")
+    if not np.isfinite(tval):
+        # 잴 수 있는 시점이 하나뿐이면 t가 없다. 통과 조건의 절반을 못 잰 것이므로
+        # '실패'가 아니라 '잴 수 없다'이다.
+        print("  t를 낼 수 없다(잰 시점이 2개 미만) — **잴 수 없다**")
+        return None
+    return bool(diff >= floor and tval > 2)
+
+
 def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
     """F1·F2·F3 — 사전등록 개정 4. **통과 조건을 화면에 함께 찍는다.**
 
@@ -324,29 +390,27 @@ def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
           f" · 양 {o['pos']}/{o['k']})")
 
     # ── F2 '크게 저평가' 안에서 갈리나 (핵심) ──
-    fv = fscore_within_verdict(panel)
-    out = fv[fv["year"].isin(OUT_SAMPLE)]
-    diff, tval = float(np.nanmean(out["diff"])), _t_stat(out["diff"].to_numpy(float))
-    print(f"\n[F2] '{BIG_UNDER}' 바구니 안에서 F-Score가 가르나 — **핵심 가설**")
-    print(f"{'시점':<12}{'바구니':>7}{'상위n':>7}{'하위n':>7}"
-          f"{'상위수익':>10}{'하위수익':>10}{'차':>9}")
-    print("─" * 62)
-    for r in fv.itertuples():
-        mark = "" if r.year in OUT_SAMPLE else "  (선택)"
-        hi = f"{r.ret_hi:>9.1%}" if np.isfinite(r.ret_hi) else "        —"
-        lo = f"{r.ret_lo:>9.1%}" if np.isfinite(r.ret_lo) else "        —"
-        df_ = f"{r.diff:>8.1%}" if np.isfinite(r.diff) else "       —"
-        print(f"{str(r.date.date()):<12}{r.n_bucket:>7}{r.n_hi:>7}{r.n_lo:>7}"
-              f"{hi}{lo}{df_}{mark}")
-    ok2 = np.isfinite(diff) and diff >= F2_DIFF_FLOOR and np.isfinite(tval) and tval > 2
-    print(f"\n  검증기간 평균 차 {diff:+.1%} · t {tval:.2f}"
-          f"  (바구니 안 IC 평균 {np.nanmean(out['ic_in_bucket']):.3f})")
-    print(f"  통과 조건: 차 ≥ {F2_DIFF_FLOOR:.1%} 이고 t > 2  "
-          f"(바구니 {FS_HIGH[0]}~{FS_HIGH[1]}점 vs {FS_LOW[0]}~{FS_LOW[1]}점, 개정 4가 못 박은 그대로)")
-    print(f"  → F2 {'통과' if ok2 else '실패'}")
+    # 개정 4의 바구니는 옛 5등급 라벨이다. **그 라벨이 패널에 있는지 먼저 확인한다** —
+    # 없으면 '실패'가 아니라 '사전등록한 대로는 잴 수 없다'이다.
+    labels = set(panel["verdict"].dropna().unique())
+    ok2: bool | None = None            # None = 잴 수 없었다. **False와 다르다**
+    fv = None
+    if LEGACY_BIG_UNDER not in labels:
+        print(f"\n[F2] ※ 패널의 `verdict` 열에 '{LEGACY_BIG_UNDER}'가 없다"
+              f"(있는 라벨: {sorted(labels)}).\n     개정 4가 못 박은 바구니가 이 패널에"
+              " 없으므로 **F2는 사전등록한 대로 잴 수 없다** — '실패'가 아니다.")
+    else:
+        fv = fscore_within_verdict(panel, panel["verdict"] == LEGACY_BIG_UNDER)
+        res = _print_f2(fv, f"'{LEGACY_BIG_UNDER}' 바구니 안에서 F-Score가 가르나 — **핵심 가설**"
+                            " · 개정 4가 못 박은 바구니(패널의 옛 라벨)", F2_DIFF_FLOOR)
+        print("  → F2 **측정 불가**" if res is None else f"  → F2 {'통과' if res else '실패'}")
+        ok2 = res
+    _print_f2(fscore_within_verdict(panel, BL.verdict_now(panel) == TOP_NOW),
+              f"(참고) '{TOP_NOW}' 바구니 — 지금 화면의 최상위 등급(다시 판정한 것)."
+              " **사전등록한 바구니가 아니다**", F2_DIFF_FLOOR)
 
     # ── F3 판정에 얹으면 ──
-    b1 = summarise(keep["B1 현행 4축"], OUT_SAMPLE)
+    b1 = summarise(keep[B1], OUT_SAMPLE)
     blend_rows = []
     for t, sub in panel.groupby("date"):
         g = _rank_blend(_plain(W))(sub)
@@ -355,12 +419,12 @@ def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
                   "cover": s["n"] / len(sub) if len(sub) else np.nan})
         blend_rows.append(s)
     bl = pd.DataFrame(blend_rows)
-    _table("[F3] 판정에 F-Score를 순위로 반반 얹으면 (기준선 = B1 현행 4축)",
-           [("B1 현행(기준선)", summarise(keep["B1 현행 4축"], IN_SAMPLE), b1),
+    _table("[F3] 옛 4축에 F-Score를 순위로 반반 얹으면 (기준선 = B1 · 개정 4가 건 그대로)",
+           [("B1 옛 4축(기준선)", summarise(keep[B1], IN_SAMPLE), b1),
             ("F3 B1+F점수", summarise(bl, IN_SAMPLE), summarise(bl, OUT_SAMPLE))])
     d3 = summarise(bl, OUT_SAMPLE)["ic"] - b1["ic"]
     t3 = _t_stat((bl[bl["year"].isin(OUT_SAMPLE)]["ic"].to_numpy(float)
-                  - keep["B1 현행 4축"][keep["B1 현행 4축"]["year"].isin(OUT_SAMPLE)]
+                  - keep[B1][keep[B1]["year"].isin(OUT_SAMPLE)]
                   ["ic"].to_numpy(float)))
     ok3 = np.isfinite(d3) and d3 >= F3_IC_FLOOR and np.isfinite(t3) and t3 > 2
     print(f"  Δ IC {d3:+.4f} · t {t3:.2f}  |  통과 조건: Δ ≥ +{F3_IC_FLOOR:.3f} 이고 t > 2")
@@ -370,48 +434,130 @@ def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
 
     # ── 개정 4가 미리 정한 판단표 ──
     print(f"\n{'─' * 78}\n[판단] 개정 4가 숫자를 보기 전에 정한 것")
-    if ok2:
+    if ok2 is None:
+        # 판단표는 F2의 통과/실패로 갈린다. 못 쟀으면 어느 줄도 고를 수 없다 —
+        # 'F2 실패' 줄을 찍으면 재지 않은 것을 잰 것처럼 말하게 된다.
+        print("  F2를 **잴 수 없었다** → 개정 4의 판단표를 **적용할 수 없다.** 화면에 넣지 않는"
+              " 것은 그대로다(ADR-0034 결정 3 — 무기한 보류).")
+    elif ok2:
         print("  F2 통과 → **품질 층으로 넣는다.** 판정 문구를 F-Score와 함께 읽게 한다.")
     elif ok1:
         print("  F2 실패·F1 통과 → **넣지 않는다.** 예측은 하지만 우리 판정과 겹친다는 뜻이다.")
     else:
         print("  F1·F2 둘 다 실패 → **넣지 않는다.** 문헌에 있어도 넣지 않는다.")
-    if ok3 and not ok2:
+    if ok3 and ok2 is False:
         print("  F3만 통과 → **채택 근거로 쓰지 않는다**(파생 통계, ADR-0031의 교훈).")
-    fv.to_csv(DATA / "fscore_by_date.csv", index=False)
-    print(f"  시점별 원자료 → {DATA / 'fscore_by_date.csv'}")
+    if fv is not None:
+        fv.to_csv(OUT / "fscore_by_date.csv", index=False)
+        print(f"  시점별 원자료 → {OUT / 'fscore_by_date.csv'}")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--full", action="store_true", help="분할 안 한 전체기간도 낸다")
-    ap.add_argument("--exclude-drift", type=float, metavar="배수",
-                    help="주식수가 이 배수 넘게 늘어난 종목을 빼고 다시 잰다(예: 1.5)")
-    args = ap.parse_args()
+# ── 화면의 판정과 기준선 (사전등록 2026-11-30) ───────────────────────
+US_EARLY = (2012, 2013, 2014, 2015, 2016)        # ADR-0031의 '새 검증기간'
 
-    panel = load("base")
-    if panel is None:
-        print("panel.parquet이 없다 — scripts/backtest_panel.py를 먼저 돌려라.")
-        return 1
-    if args.exclude_drift:
-        panel = drop_high_drift(panel, args.exclude_drift)
 
-    dates = sorted(panel["date"].unique())
-    print(f"패널 {len(panel):,}행 · 시점 {len(dates)}개 "
-          f"({pd.Timestamp(dates[0]).date()} ~ {pd.Timestamp(dates[-1]).date()})")
-    print(f"시점당 종목 중앙 {int(panel.groupby('date').size().median())}곳 · "
-          f"폐지 편입 {int(panel['delisted_in_window'].sum())}건")
-    print(f"\n※ 독립 관측은 종목 수가 아니라 **시점 {len(dates)}개**다(사전등록 §2).")
+def _windows(market: str) -> list[tuple[str, tuple | None]]:
+    """증분을 내는 창 — 사전등록 §표본 규칙 4. 첫 줄이 주 창이다."""
+    w: list[tuple[str, tuple | None]] = [("검증 2021~2025 (주 창)", OUT_SAMPLE)]
+    if market == "US":
+        w.append(("2012~2016 (ADR-0031)", US_EARLY))
+    return [*w, ("전 시점 (참고)", None)]
 
+
+def report_increment(panel: pd.DataFrame, market: str, ret: str = "fwd_12m") -> None:
+    """판정은 단순 배수 하나를 넘어 보태나 — **주 검정은 BL1 · 검증기간 한 줄이다.**"""
+    print(f"\n\n{'=' * 78}\n[기준선] 판정은 단순 배수 하나를 넘어 보태나"
+          f" — 사전등록 2026-11-30 · 12개월\n{'=' * 78}")
+    print("같은 표본(판정 점수 · 기준선 · 규모 · 수익률이 모두 있는 행)에서 시점별로 재고,"
+          " **시점에 대해** 평균·t.\n'판정|기준선' = 기준선을 통제한 판정의 부분 IC"
+          "(괄호: t · 양(+)인 시점 수). 시점이 3개 이하면 t는 —.")
+    verdicts = {}
+    for label, col in BL.BASELINES.items():
+        if panel[col].notna().sum() == 0:
+            print(f"\n[{label}] ※ 이 기준선은 만들 수 없었다 — 건너뛴다(위 알림 참조).")
+            continue
+        per = BL.increment_by_date(panel, col, ret)
+        print(f"\n[{label}]\n{BL.HEAD}\n{BL.RULE}")
+        for wlabel, years in _windows(market):
+            s = BL.summarise(per, years)
+            print(BL.row_text(wlabel, s))
+            verdicts.setdefault(label, s)             # 첫 창 = 주 창
+        if "listed_at_t" in panel.columns:
+            kept = panel[panel["listed_at_t"].astype(bool)]
+            s = BL.summarise(BL.increment_by_date(kept, col, ret), OUT_SAMPLE)
+            print(BL.row_text("상장 유지만·검증 (참고)", s))
+        if panel.attrs.get("fair_mid_differs"):
+            s = BL.summarise(BL.increment_by_date(panel, col, ret, gap=BL.GAP_FAIR), OUT_SAMPLE)
+            print(BL.row_text("fair_mid로·검증 (문면)", s))
+    if all(panel[c].notna().sum() for c in (BL.PBR, BL.EP)):
+        j = BL.summarise(BL.joint_by_date(panel, ret), OUT_SAMPLE)
+        print(f"\n(부4) 두 기준선과 규모를 **함께** 통제한 판정 · 검증기간: "
+              f"{BL.cell(j['g|b1,b2,S'], pos=True)}")
+
+    print(f"\n{'─' * 78}\n[판단] 사전등록이 숫자를 보기 전에 정한 것"
+          " — 주 검정은 BL1 · 검증기간 **한 줄**")
+    print(f"  통과 조건(셋 전부): 부분 IC ≥ +{BL.PASS_FLOOR:.3f} · t > {BL.PASS_T:.0f} · "
+          f"{BL.PASS_POS[1]}시점 중 {BL.PASS_POS[0]} 이상 양(+)")
+    for label, s in verdicts.items():
+        tag = "주 검정" if label.startswith("BL1") else "부 결과"
+        print(f"  ── {label} ({tag})")
+        for line in BL.sentence(s, label.split(" ", 1)[1],
+                                "주 검정" if tag == "주 검정" else "같은 조건"):
+            print(f"     {line}")
+    print("  ※ '확인되지 않았다'는 '없다'가 아니다 — 독립 관측이 5개라 검정력이 낮다.")
+    print("  ※ 상장 유지만으로 잰 줄은 생존편향이 되돌아온 표본이다. 업종 라벨 표지의 영향을"
+          "\n     가늠하려고 낼 뿐, 주 결과가 아니다.")
+
+
+def report_verdict_table(panel: pd.DataFrame) -> None:
+    """화면의 판정별 이후 12개월 수익률 — **지금 문턱으로 다시 판정해서** 낸다.
+
+    패널의 `verdict` 열로 묶지 않는다. 그 열은 옛 5등급이라, 지금 등급 이름으로 거르면
+    검증기간의 70%가 말없이 빠지고 남는 세 줄은 지금 문턱으로는 전부 '적정 수준'이다.
+    """
+    stale = sorted(set(panel["verdict"].dropna().unique()) - set(V.VERDICTS))
+    d = panel.assign(_v=BL.verdict_now(panel))
+    d = d[d["date"].dt.year.isin(OUT_SAMPLE)].dropna(subset=["_v", "fwd_12m"])
+    if not len(d):
+        return
+    print("\n[판정] 화면의 판정별 이후 12개월 수익률 — 검증기간 · **지금 문턱으로 다시 판정**")
+    if stale:
+        print(f"  ※ 패널의 `verdict` 열에는 옛 라벨이 들어 있다({', '.join(stale)}). 그 열을"
+              " 쓰지 않고\n     ①③⑤로 조립한 괴리율을 지금의 `_verdict()`에 넣어 다시 판정했다.")
+    g = d.groupby("_v")["fwd_12m"].agg(["count", "mean", "median"])
+    print(f"{'판정':<12}{'종목수':>7}{'비중':>8}{'평균':>9}{'중앙':>9}")
+    print("─" * 46)
+    for v in V.VERDICTS:                       # 좋음 → 나쁨 순은 VERDICTS 순서다
+        if v not in g.index:
+            print(f"{v:<12}{0:>7}{'—':>8}{'—':>9}{'—':>9}")
+            continue
+        r = g.loc[v]
+        print(f"{v:<12}{int(r['count']):>7}{r['count'] / len(d):>8.1%}"
+              f"{r['mean']:>9.1%}{r['median']:>9.1%}")
+    top, bottom = V.VERDICTS[0], V.VERDICTS[-1]
+    by = d.groupby(["date", "_v"])["fwd_12m"].mean().unstack()
+    if top in by.columns and bottom in by.columns:
+        gap = (by[top] - by[bottom]).dropna()
+        print(f"양 끝 간격('{top}' − '{bottom}' 평균) 시점 평균 {gap.mean():+.1%} · "
+              f"{len(gap)}시점 중 {int((gap > 0).sum())}개 양(+)")
+    if (g["median"] < 0).all():
+        print("중앙값이 전부 음수인 것은 수익률 분포가 오른쪽으로 길기 때문이다"
+              "(소수의 큰 상승이 평균을 끌어올린다).")
+
+
+def _report_b1_candidates(panel: pd.DataFrame, full: bool) -> dict:
+    """B1 사전등록의 후보 — ADR-0028이 잰 것을 지금 패널로 다시. 시점별 결과를 돌려준다."""
     all_rows, keep = [], {}
     for name, fn in CANDIDATES.items():
         pd_ = evaluate(panel, name, fn)
         keep[name] = pd_
         all_rows.append((name, summarise(pd_, IN_SAMPLE), summarise(pd_, OUT_SAMPLE)))
 
+    print(f"\n\n{'=' * 78}\n[B1 사전등록] 후보 17개 — ADR-0028이 잰 것을 지금 패널로 다시"
+          f"\n{'=' * 78}")
     _table("[5-A] 축 하나하나가 예측력이 있나 — 인계문 질문 1",
            [r for r in all_rows if r[0].startswith("A")])
-    _table("[5-B] 축을 어떻게 묶을 것인가 — 인계문 질문 2",
+    _table("[5-B] 축을 어떻게 묶을 것인가 — 인계문 질문 2 (**전부 ②가 든 옛 조합이다**)",
            [r for r in all_rows if r[0].startswith("B")])
 
     # ── 5-C 변형 (다른 패널이 있어야 잰다) ──
@@ -425,51 +571,74 @@ def main() -> int:
             continue
         pdv = evaluate(p, label, _plain(W))
         c_rows.append((label, (summarise(pdv, IN_SAMPLE), summarise(pdv, OUT_SAMPLE))))
-    base_ins, base_oos = summarise(keep["B1 현행 4축"], IN_SAMPLE), summarise(
-        keep["B1 현행 4축"], OUT_SAMPLE)
+    base_ins, base_oos = summarise(keep[B1], IN_SAMPLE), summarise(keep[B1], OUT_SAMPLE)
     ready = [(lab, v[0], v[1]) for lab, v in c_rows if v]
     if ready:
-        _table("[5-C] 이미 내린 결정을 되짚는다 — 질문 3·4 (기준선 = B1 현행 4축)",
-               [("B1 현행(기준선)", base_ins, base_oos), *ready])
+        _table("[5-C] 이미 내린 결정을 되짚는다 — 질문 3·4 (기준선 = B1 옛 4축)",
+               [("B1 옛 4축(기준선)", base_ins, base_oos), *ready])
     missing = [lab for lab, v in c_rows if not v]
     if missing:
         print(f"\n  ※ 아직 안 돌린 변형: {', '.join(missing)} "
               f"— `backtest_panel.py --variant`로 만든다.")
 
-    if args.full:
+    if full:
         _table("[참고] 분할 안 한 전체기간 — **성능이 아니라 적합도다**",
                [(n, summarise(keep[n], IN_SAMPLE + OUT_SAMPLE),
                  summarise(keep[n], IN_SAMPLE + OUT_SAMPLE)) for n in CANDIDATES])
+    return keep
 
-    # ── 화면이 실제로 내는 판정이 갈리나 ──
-    # 조합의 IC보다 이쪽이 사용자에게 가까운 질문이다: '크게 저평가'라고 쓴 종목이
-    # '크게 고평가'라고 쓴 종목보다 실제로 나았나.
-    d = panel[panel["date"].dt.year.isin(OUT_SAMPLE)].dropna(subset=["verdict", "fwd_12m"])
-    if len(d):
-        g = d.groupby("verdict")["fwd_12m"].agg(["count", "mean", "median"])
-        # 판정 어휘를 손으로 적지 않는다 — ADR-0042가 5등급을 3등급으로 줄였을 때
-        # 여기 손으로 적힌 목록이 통째로 빈 표를 냈다. 좋음 → 나쁨 순은 VERDICTS 순서다.
-        order = list(V.VERDICTS)
-        print("\n[판정] 화면의 판정별 이후 12개월 수익률 — 검증기간")
-        print(f"{'판정':<12}{'종목수':>7}{'평균':>9}{'중앙':>9}")
-        print("─" * 38)
-        for v in order:
-            if v not in g.index:
-                continue
-            r = g.loc[v]
-            print(f"{v:<12}{int(r['count']):>7}{r['mean']:>9.1%}{r['median']:>9.1%}")
-        print("중앙값이 전부 음수인 것은 수익률 분포가 오른쪽으로 길기 때문이다"
-              "(소수의 큰 상승이 평균을 끌어올린다).")
 
+def main() -> int:
+    global DATA, OUT
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--market", default="KR", choices=list(BL.DIRS))
+    ap.add_argument("--data-root", type=Path, default=ROOT / "data",
+                    help="패널·raw를 읽을 data 폴더(다른 작업 트리의 것을 줄 수 있다)")
+    ap.add_argument("--full", action="store_true", help="분할 안 한 전체기간도 낸다")
+    ap.add_argument("--exclude-drift", type=float, metavar="배수",
+                    help="주식수가 이 배수 넘게 늘어난 종목을 빼고 다시 잰다(예: 1.5)")
+    args = ap.parse_args()
+    DATA = BL.base_dir(args.market, args.data_root)
+    OUT = BL.base_dir(args.market, ROOT / "data")
+    OUT.mkdir(parents=True, exist_ok=True)
+
+    panel = load("base")
+    if panel is None:
+        print(f"{DATA / 'panel.parquet'}이 없다 — scripts/backtest_panel.py를 먼저 돌려라.")
+        return 1
+    if args.exclude_drift:
+        panel = drop_high_drift(panel, args.exclude_drift)
+
+    dates = sorted(panel["date"].unique())
+    print(f"[{args.market}] 패널 {len(panel):,}행 · 시점 {len(dates)}개 "
+          f"({pd.Timestamp(dates[0]).date()} ~ {pd.Timestamp(dates[-1]).date()})")
+    print(f"시점당 종목 중앙 {int(panel.groupby('date').size().median())}곳 · "
+          f"폐지 편입 {int(panel['delisted_in_window'].sum())}건")
+    print(f"\n※ 독립 관측은 종목 수가 아니라 **시점 {len(dates)}개**다(사전등록 §2).")
+
+    raw = DATA / "raw"
+    panel, notes = BL.attach(panel, raw if raw.exists() else None)
+    for n in notes:
+        print(f"  · {n}")
+
+    head = {n: evaluate(panel, n, fn) for n, fn in HEADLINE.items()}
+    _table("[화면의 판정과 기준선] **첫 줄이 화면이 지금 내는 판정이다**"
+           " (각자 설 수 있는 표본 — 같은 표본 비교는 아래 [기준선])",
+           [(n, summarise(p, IN_SAMPLE), summarise(p, OUT_SAMPLE)) for n, p in head.items()
+            if p["ic"].notna().any()])
+    report_increment(panel, args.market)
+    report_verdict_table(panel)
+
+    keep = _report_b1_candidates(panel, args.full)
     _table("[사후] 사전등록 밖 — **결론이 아니라 다음 표본에서 확인할 가설이다**",
            [(n, summarise(evaluate(panel, n, f), IN_SAMPLE),
              summarise(evaluate(panel, n, f), OUT_SAMPLE)) for n, f in POSTHOC.items()])
 
     report_fscore(panel, keep)
 
-    per_date = pd.concat(keep.values(), ignore_index=True)
-    per_date.to_csv(DATA / "ic_by_date.csv", index=False)
-    print(f"\n시점별 원자료 → {DATA / 'ic_by_date.csv'}")
+    per_date = pd.concat([*head.values(), *keep.values()], ignore_index=True)
+    per_date.to_csv(OUT / "ic_by_date.csv", index=False)
+    print(f"\n시점별 원자료 → {OUT / 'ic_by_date.csv'}")
     print(f"\n{CANDIDATE_COUNT_NOTE}")
     print("**선택기간에서만 좋은 것은 진 것으로 본다**(사전등록 §3). "
           "결론은 검증기간 열에서만 읽어라.")

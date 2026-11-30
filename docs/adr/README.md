@@ -38,8 +38,8 @@
 | [0025](0025-normalize-window-eight-years.md) | 정규화 이익의 창을 8년으로 — 5년으로 둔 이유가 사실이 아니었다 | 채택됨 |
 | [0026](0026-band-window-is-a-decision-not-a-default.md) | ② 역사적 밴드의 창을 명시적으로 7년으로 — 창은 결정이지 기본 인자가 아니다 | 채택됨 |
 | [0027](0027-ca-bundle-for-non-ascii-paths.md) | 인증서를 ASCII 경로로 비춰 둔다 — 한글 폴더에서 시세가 통째로 죽는 것을 막는다 | 채택됨 |
-| [0028](0028-backtest-the-verdict-has-predictive-power.md) | 판정은 예측력이 있다 — 다만 ②는 아무것도 하지 않았다 | 채택됨 |
-| [0029](0029-one-year-was-the-wrong-ruler.md) | 1년은 이 도구의 주장에 맞는 자가 아니었다 — 축들은 3~5년에서 살아난다 | 채택됨 |
+| [0028](0028-backtest-the-verdict-has-predictive-power.md) | 판정은 예측력이 있다 — 다만 ②는 아무것도 하지 않았다 | 채택됨 (보완 → 0029 · 0030 · 0033 · **0056: 그 예측력은 1/PBR로 설명된다**) |
+| [0029](0029-one-year-was-the-wrong-ruler.md) | 1년은 이 도구의 주장에 맞는 자가 아니었다 — 축들은 3~5년에서 살아난다 | 채택됨 (5년 표 정정 → 0056) |
 | [0030](0030-us-does-not-replicate.md) | 미국에서는 재현되지 않는다 — 두 시장에서 살아남은 것은 부정 결과 둘뿐 | 채택됨 |
 | [0031](0031-us-fails-in-both-regimes-and-the-band-rule-fires.md) | 미국은 두 국면 모두에서 안 된다 — 그리고 ②를 빼라는 규칙이 처음으로 발동했다 | 채택됨 |
 | [0032](0032-complementarity-gate-was-inverted.md) | 상보성 관문(≥50%)을 폐기한다 — 지표가 뒤집혀 있었고 두 시장 모두 답을 반대로 냈다 | 채택됨 |
@@ -66,3 +66,4 @@
 | [0046](0046-the-peer-loop-was-the-last-queue.md) | 피어 보정 루프가 마지막 줄이었다 — 웜에서 0.01초, 콜드에서 3.60초 | 채택됨 |
 | [0054](0054-the-threshold-is-not-the-thing-to-move.md) | 문턱은 옮길 자리가 아니었다 — 좁히면 두 시장 모두 나빠지고, 미국은 가운데가 문제다 | 채택됨 |
 | [0055](0055-the-budget-goes-to-whoever-has-no-backup.md) | 야후 예산은 받쳐 줄 것이 없는 쪽에 먼저 준다 — 진단 셋이 전부 틀렸었다 | 채택됨 |
+| [0056](0056-the-predictive-power-was-price-to-book.md) | 판정의 예측력은 1/PBR의 것이었다 — 그리고 '5년에서 무너진다'는 자의 인공물이었다 (ADR-0028·0029 보완·정정) | 채택됨 |
