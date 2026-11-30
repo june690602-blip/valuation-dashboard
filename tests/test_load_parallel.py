@@ -98,12 +98,15 @@ class _Harness:
 
     def __init__(self, *, nap: float = 0.0, ai_codes=None, ai_err=None,
                  raw_ok: bool = True, naver_ok: bool = True, shares_ok: bool = True,
-                 dart_ok: bool = True):
+                 dart_ok: bool = True, share_totals=(None, [])):
         self.nap = nap
         self.ai_codes = ai_codes
         self.ai_err = ai_err
         self.raw_ok, self.naver_ok = raw_ok, naver_ok
         self.shares_ok, self.dart_ok = shares_ok, dart_ok
+        # DART 주식총수현황 — 기본은 '키 없음'(조용한 폴백)이라 보통주 수로 간다.
+        self.share_totals = share_totals
+        self.ttm_shares = None          # `extract_ttm`이 받은 주식수 (EPS의 분모)
         self._patches: list = []
 
     def _sleep(self):
@@ -130,6 +133,7 @@ class _Harness:
 
     def _ttm(self, tk, shares):
         self._sleep()
+        self.ttm_shares = shares
         return pd.Series({"net_income": 2.6e13, "revenue": 2.6e14}), ["TTM경고"]
 
     def _naver(self, code):
@@ -168,6 +172,7 @@ class _Harness:
             "fetch_index_prices": self._index,
             "fetch_naver_fundamental": self._naver,
             "get_dart_financials": self._dart,
+            "get_share_totals": lambda code: self.share_totals,
             "_ai_classify_kr": self._ai,
             "build_peer_table": lambda tickers, self_t, labels=None: _peer_table(),
         }

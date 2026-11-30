@@ -15,13 +15,13 @@ FIN_COLUMNS = [
     "revenue",              # 매출액
     "gross_profit",         # 매출총이익
     "operating_income",     # 영업이익
-    "net_income",           # 당기순이익
+    "net_income",           # 당기순이익 — **지배주주 몫**(주당 값·ROE·판정이 쓰는 값 · ADR-0057)
     "ebitda",               # EBITDA
     "pretax_income",        # 법인세차감전이익
     "tax_expense",          # 법인세비용
     "interest_expense",     # 이자비용 (양수)
     "total_assets",         # 자산총계
-    "total_equity",         # 자본총계(지배)
+    "total_equity",         # 자본 — **지배주주 몫**(BPS·ROE·PBR의 분모)
     "total_liabilities",    # 부채총계
     "current_assets",       # 유동자산
     "current_liabilities",  # 유동부채
@@ -42,6 +42,13 @@ FIN_COLUMNS = [
     "goodwill",             # 영업권
     "intangibles",          # 무형자산 (영업권 포함 총액)
     "buyback",              # 자사주 매입 현금유출 (양수로 정규화)
+    # ── 아래 둘은 **회사 전체**(비지배지분 포함) 값이다 — ADR-0057.
+    # 위 `net_income`·`total_equity`는 주주 몫이라 주가·주당 값과 짝짓는다. 자산·부채처럼
+    # 회사 전체를 재는 값과 짝지을 때는 이쪽을 쓴다: ROA·F-Score(자산이 번 이익),
+    # 부채비율(부채 ÷ 자본총계), EV 다리의 비지배지분(= equity_total − total_equity).
+    # 비지배지분이 없는 회사는 위 두 값과 같다. 없으면 호출부가 주주 몫으로 물러난다.
+    "net_income_total",     # 당기순이익 (비지배지분 포함)
+    "equity_total",         # 자본총계 (비지배지분 포함)
 ]
 
 # 피어 비교 테이블 표준 컬럼 (index=티커)
@@ -158,6 +165,8 @@ class CompanyData:
     industry: str
     price: float                # 현재가(최근 종가)
     market_cap: float
+    # **주주 몫을 나눠 갖는 주식 전부** — 전 클래스(보통주+우선주) 합에서 자기주식을 뺀 수다.
+    # 순이익·자본이 우선주주 몫까지 담은 값이라 분모도 그래야 한다(ADR-0057).
     shares_outstanding: float
 
     financials: pd.DataFrame    # 연간 재무 (FIN_COLUMNS, 과거→최신)
@@ -191,6 +200,12 @@ class CompanyData:
     warnings: list = field(default_factory=list)   # 데이터 품질 경고 문구
     is_financial: bool = False                     # 금융업 여부 (지표 마스킹용)
     consensus: Consensus | None = None             # 애널리스트 컨센서스 (없으면 None)
+
+    # 전 클래스 **발행**주식수(자기주식 포함). 회귀 PER을 곱하는 EPS의 분모다 — 화면의 회귀
+    # PER이 네이버(FnGuide) PER로 학습되는데 그쪽 EPS가 `지배순이익 ÷ 발행주식수`라, 같은
+    # 정의의 EPS에 곱해야 한다(ADR-0057). BPS·시총은 위 `shares_outstanding`을 쓴다.
+    # None이면 유통주식수와 같다고 본다(미국 · 한국에서 DART 주식총수현황을 못 받은 경우).
+    shares_issued: float | None = None
 
     # 재무제표가 공시된 통화. 위 currency(주가 통화)와 다르면 ADR 등 통화 혼재 상황이라
     # 주가÷재무 지표를 막아야 한다 — currency_mismatch() 참고. 모르면 None(=검사 안 함).

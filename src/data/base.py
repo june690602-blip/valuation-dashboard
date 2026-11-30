@@ -61,14 +61,21 @@ _ITEM_CANDIDATES: dict[str, list[str]] = {
     "goodwill": ["Goodwill"],
     "intangibles": ["Goodwill And Other Intangible Assets"],
     "buyback": ["Repurchase Of Capital Stock", "Common Stock Payments"],
+    # 회사 전체(비지배지분 포함) 값 — 위 net_income·total_equity는 주주 몫이다(ADR-0057).
+    "net_income_total": ["Net Income Including Noncontrolling Interests"],
+    "equity_total": ["Total Equity Gross Minority Interest"],
 }
 # 손익·현금흐름(연간 합산형) vs 재무상태(시점형) 구분 — TTM 계산 방식이 다름
 _FLOW_COLS = ["revenue", "gross_profit", "operating_income", "net_income", "ebitda",
               "pretax_income", "tax_expense", "interest_expense", "eps",
-              "ocf", "capex", "fcf", "da", "dividends_paid", "buyback"]
+              "ocf", "capex", "fcf", "da", "dividends_paid", "buyback", "net_income_total"]
 _STOCK_COLS = ["total_assets", "total_equity", "total_liabilities",
                "current_assets", "current_liabilities", "total_debt", "cash",
-               "goodwill", "intangibles"]
+               "goodwill", "intangibles", "equity_total"]
+# 손익계산서에서 읽는 열(연간·분기 공통). 나머지는 재무상태표(_STOCK_COLS) 아니면 현금흐름표다.
+_INCOME_COLS = ("revenue", "gross_profit", "operating_income", "net_income", "ebitda",
+                "pretax_income", "tax_expense", "interest_expense", "eps",
+                "net_income_total")
 
 
 def _sane_ebitda(ebitda, operating_income, da) -> tuple[float | None, str | None]:
@@ -121,9 +128,7 @@ def extract_financials(tk: yf.Ticker) -> tuple[pd.DataFrame, list[str]]:
     periods = sorted(inc.columns)  # Timestamp 목록
     rows = {}
     for col in FIN_COLUMNS:
-        src = inc if col in ("revenue", "gross_profit", "operating_income", "net_income",
-                             "ebitda", "pretax_income", "tax_expense",
-                             "interest_expense", "eps", "shares_outstanding") else \
+        src = inc if col in _INCOME_COLS or col == "shares_outstanding" else \
               bs if col in _STOCK_COLS else cf
         s = _pick(src, _ITEM_CANDIDATES.get(col, []))
         rows[col] = s
@@ -193,6 +198,7 @@ _FLOW_LABELS = {
     "tax_expense": "법인세", "interest_expense": "이자비용", "eps": "EPS",
     "ocf": "영업현금흐름", "capex": "설비투자", "fcf": "잉여현금흐름", "da": "감가상각비",
     "dividends_paid": "배당금", "buyback": "자사주 매입",
+    "net_income_total": "비지배지분 포함 순이익",
 }
 
 
@@ -237,9 +243,7 @@ def extract_ttm(tk: yf.Ticker, shares: float | None) -> tuple[pd.Series | None, 
         warnings.append("최근 4개 분기가 연속하지 않아(빠진 분기가 있어) TTM 합산을 하지 않고 "
                         "최근 연간 값을 사용합니다.")
     for col in _FLOW_COLS if contiguous else []:
-        src = qinc if col in ("revenue", "gross_profit", "operating_income", "net_income",
-                              "ebitda", "pretax_income", "tax_expense",
-                              "interest_expense", "eps") else qcf
+        src = qinc if col in _INCOME_COLS else qcf
         s = _pick(src, _ITEM_CANDIDATES.get(col, []))
         if s is None:
             continue
