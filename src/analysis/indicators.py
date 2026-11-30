@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ..data.models import CompanyData, currency_mismatch
+from ..data.models import CompanyData, currency_mismatch, issued_ratio
 from .capital_cost import _tax_pair
 
 # 금융업(은행·보험·증권)에서 의미 없는 지표
@@ -203,7 +203,10 @@ def compute_indicators(d: CompanyData) -> Indicators:
     cash = d.latest("cash")
     net_debt = debt - cash if debt is not None and cash is not None else None
     # ── ① 밸류에이션 ──────────────────────────────────────────────
-    per = _safe_div(price, eps)
+    # PER은 피어·네이버 PER과 나란히 놓인다 — 그쪽 EPS는 `지배순이익 ÷ 발행주식수`다
+    # (ADR-0057). 유통주식수로 나눈 우리 EPS로 나누면 자기주식이 많은 회사일수록 PER이
+    # 남들보다 낮게 찍힌다. 판정의 회귀 PER 자리와 같은 환산을 쓴다.
+    per = _safe_div(price, eps * issued_ratio(d) if eps else None)
     pbr = _safe_div(mcap, equity)
     psr = _safe_div(mcap, revenue)
     # EV는 회사 전체에 대한 청구권의 합이다 — 비지배지분도 들어간다(야후 EV와 같은 정의).

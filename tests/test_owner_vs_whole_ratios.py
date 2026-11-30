@@ -94,3 +94,21 @@ class FScoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DisplayedPerTests(unittest.TestCase):
+    """화면의 PER — 피어·네이버 PER과 나란히 놓이므로 **같은 EPS 정의**여야 한다.
+
+    네이버(FnGuide) PER은 `주가 ÷ (지배순이익 ÷ 발행주식수)`다. 우리 EPS는 유통주식수로
+    나눈 값이라, 그대로 나누면 자기주식이 많은 회사일수록 PER이 남들보다 낮게 찍힌다.
+    """
+
+    def test_per_uses_issued_basis_eps(self):
+        # 주가 10 · EPS 1.0(유통 100주 기준) · 발행 125주 → 발행수 기준 EPS 0.8 → PER 12.5
+        d = _company({**BOOK, "eps": [1.0, 1.0]}, [2024, 2025])
+        ind = compute_indicators(dataclasses.replace(d, shares_issued=125.0))
+        self.assertAlmostEqual(ind.valuation["per"], 10.0 / 0.8)
+
+    def test_per_is_unchanged_without_an_issued_count(self):
+        ind = _indicators({**BOOK, "eps": [1.0, 1.0]})
+        self.assertAlmostEqual(ind.valuation["per"], 10.0 / 1.0)

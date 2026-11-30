@@ -94,6 +94,32 @@ def currency_mismatch(d) -> str | None:
     return fin_ccy if fin_ccy and px_ccy and fin_ccy != px_ccy else None
 
 
+def issued_ratio(d) -> float:
+    """φ = 유통주식수 ÷ 발행주식수 (0 < φ ≤ 1). **시장 PER과 짝짓는 EPS**에만 쓴다.
+
+    화면의 회귀 PER은 네이버(FnGuide) PER로 학습되는데 그쪽 EPS는 `지배순이익 ÷ 발행주식수`
+    — 자기주식을 빼지 않는다(상장 934곳 실측). 우리 EPS는 유통주식수로 나눈 값이라, 그대로
+    곱하면 **학습한 것과 다른 정의의 EPS**에 배수를 곱하게 되고 적정가가 종목마다 1/φ만큼
+    커진다(자기주식 10% 이상인 57곳에서 중앙 +6.9%). 그래서 PER을 곱하는 자리(①의 PER 다리 ·
+    ⑤)와 회귀에 넣는 ROE만 φ를 곱해 발행주식수 기준으로 맞춘다. 화면의 PER(지표)도 같은
+    환산을 쓴다 — 피어·네이버 PER과 나란히 놓이는 값이기 때문이다.
+
+    **EPS 자체(`latest("eps")`)는 유통주식수 기준 그대로 둔다.** 자기 과거 PER(② 밴드 · ④의
+    타깃 배수)은 DART의 공시 기본EPS로 만든 것이고 그 EPS가 유통주식수 기준이라, 거기에는
+    환산하지 않은 EPS가 맞는 짝이다. **배수마다 그 배수가 만들어진 EPS 정의를 따른다.**
+
+    BPS는 네이버도 유통주식수라 PBR 다리와 ③ RIM은 손대지 않는다. 발행수를 모르면(미국 ·
+    DART를 못 받은 한국) 1이고, 발행수가 유통수보다 작게 와도 1이다 — EPS를 키우지 않는다.
+
+    대가: 자기주식을 많이 든 회사는 경제적 실질(주주 한 주의 몫)보다 낮게 평가된다. 없애려면
+    회귀의 학습 대상 자체를 유통주식수 기준 PER로 바꿔야 하고, 그것은 별도의 일이다.
+    """
+    issued, out = getattr(d, "shares_issued", None), d.shares_outstanding
+    if not issued or not out or issued <= 0 or out <= 0:
+        return 1.0
+    return min(out / issued, 1.0)
+
+
 class IsETFError(ValueError):
     """기업 분석 질의가 사실은 ETF였을 때.
 
