@@ -50,7 +50,7 @@ import numpy as np
 import pandas as pd
 
 from ..data.models import (CompanyData, actual_prices, currency_mismatch,
-                           issued_ratio)
+                           issued_ratio, latest_whole)
 from .scoring import comparable_peers, peer_median
 from .warranted import (NEFF_FRAC_LOW, NEFF_FRAC_MID, effective_axes,
                         leg_error)
@@ -449,7 +449,8 @@ def minority_interest(d: CompanyData) -> float:
     두산은 EV − (시총 + 순차입금)이 9.4조, 비지배지분이 10.3조다). EV 배수에서 **주주 몫**을
     구하려면 차입금과 함께 이것도 빼야 한다.
     """
-    whole, owners = d.latest("equity_total"), d.latest("total_equity")
+    # 두 값은 **같은 날의 것**이어야 한다 — `latest_whole`이 기간을 맞춘다(지표와 같은 함수).
+    whole, owners = latest_whole(d, "equity_total", "total_equity"), d.latest("total_equity")
     if whole is None or owners is None:
         return 0.0
     return max(whole - owners, 0.0)
@@ -533,10 +534,10 @@ def _relative_value(d: CompanyData, eps, bps, ebitda_ps, debt_ps, cash_ps,
     (시총 1/5~5배)만 쓰고 부족하면 ①을 제외한다(ADR-0011). 예전에는 규모 필터 없는
     전체 피어로 한 번 더 내려갔는데, 그 경로가 측정상 가장 나빴다(rho −0.353).
     """
+    # 시장 PER(회귀든 피어 중앙값이든)을 곱하는 EPS와 회귀에 넣는 ROE는 **그 PER이 만들어진
+    # 정의**(발행주식수 기준)로 맞춘다 — `issued_ratio` 참고. BPS는 유통주식수 그대로다.
+    eps_reg = eps * issued_ratio(d) if eps is not None else None
     if coef:
-        # 회귀 PER을 곱하는 EPS와 회귀에 넣는 ROE는 **학습 대상과 같은 정의**(발행주식수
-        # 기준)로 맞춘다 — `issued_ratio` 참고. BPS는 유통주식수 그대로다.
-        eps_reg = eps * issued_ratio(d) if eps is not None else None
         roe = None
         if bps and bps > 0 and eps_reg is not None:
             roe = eps_reg / bps
@@ -552,7 +553,7 @@ def _relative_value(d: CompanyData, eps, bps, ebitda_ps, debt_ps, cash_ps,
                      "basis": "regression", "parts": parts})
 
     sized = comparable_peers(d.peers, d.market_cap)
-    fairs, used = _rel_fairs(sized, d, eps, bps, ebitda_ps, debt_ps, cash_ps,
+    fairs, used = _rel_fairs(sized, d, eps_reg, bps, ebitda_ps, debt_ps, cash_ps,
                              revenue_ps, min_n=2)
     if not fairs:
         return None, {}
@@ -1318,7 +1319,11 @@ def compute_valuation(d: CompanyData, ind, r_equity: float,
             # 컨센서스 선행 EPS는 주가 통화, 재무의 TTM EPS는 본국 통화라 통화가 섞이면
             # 둘의 비율이 환율배만큼 틀어진다(실측: TSM -95%로 표시됐다). 아예 내지 않는다.
             if eps and eps > 0 and not mismatch:
-                res.forward_growth = cons.forward_eps / eps - 1
+                # 같은 것끼리 견준다 — 네이버(FnGuide)의 EPS는 발행주식수 기준이고 우리 EPS는
+                # 유통주식수 기준이라, 그대로 나누면 이익이 그대로여도 자기주식 비중만큼
+                # '역성장'으로 찍힌다. (선행 EPS도 실적 EPS와 같은 주식수 기준이라는 것은
+                # 실적 쪽 934곳 대조에서 미룬 가정이다 — 선행치 자체는 대조하지 못했다.)
+                res.forward_growth = cons.forward_eps / (eps * issued_ratio(d)) - 1
                 res.notes.append(ValuationNote(
                     "info",
                     f"④ 선행 이익 방법은 컨센서스 12개월 EPS(현 TTM 대비 "

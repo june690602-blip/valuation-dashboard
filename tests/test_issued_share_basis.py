@@ -15,7 +15,10 @@ import unittest
 from unittest import mock
 
 from src.analysis import valuation as V
-from tests.test_analysis_accuracy import _company_for_pbr, _flat_indicators
+import pandas as pd
+
+from tests.test_analysis_accuracy import (_company_for_band, _company_for_pbr,
+                                          _company_with_peers, _flat_indicators)
 from tests.test_normalized_earnings import _fin
 
 MULTIPLE = 10.0
@@ -108,6 +111,44 @@ class MinorityBridgeTests(unittest.TestCase):
         # 배수 10 × EBITDA 3 − 차입 5 + 현금 2 = 27, 여기서 비지배지분 2를 더 뺀다.
         self.assertAlmostEqual(self._relative_mid(self._with_ev_leg(1_000.0)), 27.0)
         self.assertAlmostEqual(self._relative_mid(self._with_ev_leg(1_200.0)), 25.0)
+
+
+class MarketConventionEverywhereTests(unittest.TestCase):
+    """네이버·피어가 준 값(PER · 선행 EPS)과 만나는 자리는 전부 발행주식수 기준 EPS다."""
+
+    def test_peer_median_fallback_also_multiplies_issued_basis_eps(self):
+        # 계수가 없으면 피어 중앙 PER을 곱한다 — 그 PER도 시장 관례(발행주식수 기준 EPS)다.
+        d = dataclasses.replace(_company_with_peers([(1.0, 10.0), (2.0, 10.0)]),
+                                shares_issued=125.0)                 # φ = 0.8
+        fv, meta = V._relative_value(d, 1.5, 10.0, None, 0.0, 0.0, None, coef=None)
+        self.assertEqual(meta["basis"], "peer_median")
+        self.assertAlmostEqual(fv.high, 10.0 * 1.5 * 0.8)            # PER 다리 12 (PBR 다리는 10)
+
+    def test_forward_growth_compares_like_with_like(self):
+        # 컨센서스 선행 EPS(네이버 · 발행주식수 기준)를 유통주식수 기준 TTM EPS와 견주면,
+        # 이익이 그대로여도 자기주식 비중만큼 '역성장'으로 찍힌다.
+        d = dataclasses.replace(_company_for_band([4.0, 6.0, 5.0, 10.0], forward_eps=8.0),
+                                shares_issued=125.0)                 # TTM EPS 10 → 발행수 기준 8
+        res = V.compute_valuation(d, _flat_indicators(), r_equity=0.10)
+        self.assertAlmostEqual(res.forward_growth, 0.0)
+
+    def test_scenario_uses_issued_basis_eps_when_the_multiple_is_the_peer_per(self):
+        from types import SimpleNamespace
+
+        from src.web.serialize import _scenario
+        peers = [(1.0, 10.0), (2.0, 10.0), (0.5, 10.0)]          # 피어 중앙값이 서는 최소 3곳
+        d = dataclasses.replace(_company_with_peers(peers), shares_issued=125.0)
+        out = _scenario(d, SimpleNamespace(per_q_pricing=None))      # 컨센서스도 자기 밴드도 없다
+        self.assertAlmostEqual(out["eps_base"], 1.5 * 0.8)
+
+    def test_minority_interest_does_not_mix_a_quarterly_balance_with_an_annual_one(self):
+        # 연간: 자본총계 1,200 · 지배 1,000. TTM에는 지배자본만 있다(1,150).
+        # 연간 자본총계에서 분기 지배자본을 빼면 다른 날의 두 값을 뺀 것이 된다.
+        d = _company()
+        fin = d.financials.copy()
+        fin["equity_total"] = 1_200.0
+        ttm = pd.Series({"total_equity": 1_150.0, "net_income": 150.0})
+        self.assertEqual(V.minority_interest(dataclasses.replace(d, financials=fin, ttm=ttm)), 0.0)
 
 
 if __name__ == "__main__":

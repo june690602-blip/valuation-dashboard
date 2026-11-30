@@ -92,8 +92,7 @@ class FScoreTests(unittest.TestCase):
         self.assertEqual(fscore(_fin())["signals"]["ROA"], 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
 class DisplayedPerTests(unittest.TestCase):
@@ -112,3 +111,19 @@ class DisplayedPerTests(unittest.TestCase):
     def test_per_is_unchanged_without_an_issued_count(self):
         ind = _indicators({**BOOK, "eps": [1.0, 1.0]})
         self.assertAlmostEqual(ind.valuation["per"], 10.0 / 1.0)
+
+
+class FinancialTabTests(unittest.TestCase):
+    """재무 탭의 순이익은 손익계산서의 당기순이익(회사 전체)이다 — 순이익률과 분자가 같다."""
+
+    def test_the_income_line_and_the_margin_share_one_numerator(self):
+        from src.web.serialize import _financials
+        d = _company(BOOK, [2024, 2025])
+        ind = compute_indicators(d)
+        out = _financials(d, ind)
+        self.assertAlmostEqual(out["net_income"][-1] / out["revenue"][-1], 100 / 1000)
+        self.assertAlmostEqual(float(ind.series["net_income"].loc[2025]), 100.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -120,6 +120,22 @@ def issued_ratio(d) -> float:
     return min(out / issued, 1.0)
 
 
+def latest_whole(d, whole: str, owners: str) -> float | None:
+    """회사 전체 값(비지배지분 포함)의 최신값. 없으면 주주 몫으로 물러난다 — ADR-0057.
+
+    **기간을 섞지 않는다.** TTM에 주주 몫은 있는데 회사 전체 값이 없으면, `latest()`가 연간
+    값으로 내려가 TTM의 매출·자산·지배자본과 다른 날의 값을 짝짓게 된다. 그때는 같은 기간의
+    주주 몫을 쓴다 — 비지배지분만큼의 차이가 기간 불일치보다 작고 방향을 안다.
+    지표와 판정이 **같은 함수**를 본다(따로 계산하면 EV의 비지배지분이 두 곳에서 달라진다).
+    """
+    ttm = d.ttm
+    has = lambda col: ttm is not None and col in ttm.index and pd.notna(ttm[col])   # noqa: E731
+    if has(owners) and not has(whole):
+        return d.latest(owners)
+    value = d.latest(whole)
+    return value if value is not None else d.latest(owners)
+
+
 class IsETFError(ValueError):
     """기업 분석 질의가 사실은 ETF였을 때.
 

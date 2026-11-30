@@ -20,14 +20,14 @@ from src.analysis.backtest import run_backtest
 from src.analysis.capital_cost import compute_capital_cost
 from src.analysis.commentary import GROUP_BASIS, build_commentary, verdict_conflict
 from src.analysis.etf import compute_etf
-from src.analysis.indicators import compute_indicators
+from src.analysis.indicators import compute_indicators, whole_series
 from src.analysis.scoring import (BASIS_DISCLOSED, comparable_peers, peer_median,
                                    rank_peers_cheapness, sanitize_peer_frame,
                                    screen_multiple)
 from src.analysis.valuation import CONSENSUS_METHOD as VAL_CONSENSUS_METHOD
 from src.analysis.valuation import VERDICT_LOG_THRESHOLD, compute_valuation
 from src.data.cache import single_flight_memo
-from src.data.models import actual_prices
+from src.data.models import actual_prices, issued_ratio
 
 MULTIPLE_LABELS = {"per": "PER", "pbr": "PBR", "psr": "PSR", "ev_ebitda": "EV/EBITDA",
                    "p_fcf": "P/FCF", "div_yield": "배당수익률", "peg": "PEG"}
@@ -546,6 +546,11 @@ def _peers(d) -> dict:
 
 def _financials(d, ind) -> dict:
     fin = d.financials
+    # 재무 탭의 순이익은 **손익계산서의 당기순이익**(회사 전체)이다 — 매출·영업이익과 같은
+    # 표의 맨 아랫줄이고, 같은 화면의 순이익률과 분자가 같아야 한다(ADR-0057). 주당 값·ROE가
+    # 쓰는 지배주주 순이익과 다른 값이다. 그 열이 없으면 `net_income` 그대로다.
+    if "net_income" in fin:
+        fin = fin.assign(net_income=whole_series(fin, "net_income_total", "net_income"))
     # 단위는 시장이 아니라 **이 회사의 크기**로 정한다. KR을 늘 '조'로 고정하면 매출
     # 4,000억짜리 중소형주가 화면에서 `v.toFixed(0) + '조'` = "0조"로 찍힌다(주성엔지니어링
     # 실측: 매출 1,185~4,379억 → 전부 0조). 임계는 Streamlit 쪽 `charts._money_scale`과
@@ -690,10 +695,16 @@ def _scenario(d, val) -> dict | None:
     """비관/기준/낙관 시나리오 + 민감도 그리드. 적자·데이터 부족이면 None."""
     from src.analysis.scenario import build_scenarios
     c = d.consensus
+    # 자기 과거 PER 밴드가 없으면 배수는 **피어 PER**(시장 관례 = 발행주식수 기준 EPS)이 된다.
+    # 그때는 TTM EPS도 같은 기준으로 넘긴다(ADR-0057). 밴드가 있으면 그 PER은 DART 공시
+    # EPS(유통주식수 기준)로 만든 것이라 환산하지 않은 EPS가 맞는 짝이다.
+    eps_ttm = d.latest("eps")
+    if eps_ttm and not val.per_q_pricing:
+        eps_ttm *= issued_ratio(d)
     res = build_scenarios(
         price=d.price,
         eps_fwd=c.forward_eps if c else None,
-        eps_ttm=d.latest("eps"),
+        eps_ttm=eps_ttm,
         per_q=val.per_q_pricing,
         peer_per=peer_median(comparable_peers(d.peers, d.market_cap), "per"))
     if res is None:
