@@ -270,8 +270,11 @@ def _wiki_index_table(url: str) -> pd.DataFrame:
 # 7일짜리 캐시가 그대로 통과한다.** 이름에 버전을 붙이는 대신 실제 모양을 확인하는 쪽을
 # 골랐다(`_coefficients_usable`이 같은 이유로 같은 선택을 했다 — 버전을 올리는 걸 잊어도
 # 이 검사는 막는다).
+SP1500_MIN_ROWS = 1000   # 이보다 얇으면 400·600 중 하나를 못 받은 것 — 캐시에 남기지 않는다
+
+
 @file_cache("sp1500", ttl_hours=24 * 7,
-            validate=lambda df: len(df) > 1000 and "Index" in df.columns)
+            validate=lambda df: len(df) > SP1500_MIN_ROWS and "Index" in df.columns)
 def get_sp1500() -> pd.DataFrame:
     """S&P 500 + 400 MidCap + 600 SmallCap = 약 1,500종목.
 
@@ -386,18 +389,76 @@ def select_peers_us(symbol: str, n: int = 10) -> tuple[list[str], str | None]:
     return cands, basis
 
 
+# 야후 섹터명 → GICS 섹터명 근사 대응. 피어 후보(`peers_us_by_sector`)와 회귀 업종 라벨
+# (`gics_sector_us`)이 같은 한 벌을 쓴다 — 미국 계수표의 키가 GICS 이름이라, 야후 이름이
+# 그대로 들어가면 계수표에 없어 조용히 '기타'(업종 효과 0)가 된다(ADR-0044와 같은 누수).
+YAHOO_TO_GICS_SECTOR = {
+    "Technology": "Information Technology", "Financial Services": "Financials",
+    "Consumer Cyclical": "Consumer Discretionary", "Consumer Defensive": "Consumer Staples",
+    "Healthcare": "Health Care", "Communication Services": "Communication Services",
+    "Industrials": "Industrials", "Energy": "Energy", "Utilities": "Utilities",
+    "Basic Materials": "Materials", "Real Estate": "Real Estate",
+}
+
+
+# S&P 1500 표를 못 받은 뒤 이 시간 동안은 다시 시도하지 않는다. 이 조회는 S&P 500 밖 종목의
+# **요청 경로**에 있다 — 위키 두 장을 순서대로 받고(각 타임아웃 30초), 한 장이라도 실패하면
+# 표가 얇아 캐시에 안 남는다. 기억하지 않으면 그동안 그런 종목의 조회마다 최대 60초가 붙는다.
+SP1500_RETRY_SEC = 600
+_sp1500_failed_at: float | None = None
+
+
+def _sp1500_or_none():
+    """S&P 1500 표. 최근에 실패했으면 곧장 None(호출부가 대응표로 내려간다)."""
+    global _sp1500_failed_at
+    now = time.monotonic()
+    if _sp1500_failed_at is not None and now - _sp1500_failed_at < SP1500_RETRY_SEC:
+        return None
+    try:
+        sp = get_sp1500()
+    except Exception:  # noqa: BLE001 — 원인을 가리지 않는다. 대응표가 받는다
+        sp = None
+    # 500만 받고 400·600을 못 받은 얇은 표는 `get_sp1500`의 검사에 걸려 캐시에 안 남는다 —
+    # 이번 한 번은 쓰되, 다음 호출들이 위키를 다시 두드리지 않게 실패로 적어 둔다.
+    if sp is None or len(sp) <= SP1500_MIN_ROWS:
+        _sp1500_failed_at = now
+        return sp if sp is not None and len(sp) else None
+    _sp1500_failed_at = None
+    return sp
+
+
+def gics_sector_us(symbol: str, yahoo_sector: str | None) -> tuple[str, str]:
+    """(회귀·금융업 판별용 GICS 섹터, 출처) — 출처는 'sp1500' | 'map' | 'raw'.
+
+    1. `get_sp1500()`의 GICS 섹터 — S&P 400·600 종목이 여기서 잡힌다. 회귀 학습 표본이
+       바로 이 표라, 학습 때와 같은 라벨을 쓰게 된다.
+    2. 거기 없으면 야후 섹터를 `YAHOO_TO_GICS_SECTOR`로 옮긴다.
+    3. 대응이 없으면 원문 그대로('raw') — 호출부가 사용자에게 알린다.
+
+    S&P 1500 표는 7일 파일 캐시다(`get_sp1500`). 못 받아도 2로 내려간다 — 업종 라벨
+    조회가 분석 전체를 죽이면 안 된다.
+    """
+    sym = (symbol or "").upper()
+    sp = _sp1500_or_none()
+    if sp is not None:
+        try:
+            hit = sp[sp["Symbol"].astype(str).str.upper() == sym]
+            if len(hit) and isinstance(hit.iloc[0]["Sector"], str) and hit.iloc[0]["Sector"]:
+                return hit.iloc[0]["Sector"], "sp1500"
+        except Exception:  # noqa: BLE001 — 표 모양이 달라도 라벨 조회가 분석을 죽이면 안 된다
+            pass
+    raw = yahoo_sector or ""
+    if raw in YAHOO_TO_GICS_SECTOR:
+        return YAHOO_TO_GICS_SECTOR[raw], "map"
+    if raw in YAHOO_TO_GICS_SECTOR.values():       # 이미 GICS 이름으로 온 경우
+        return raw, "map"
+    return raw, "raw"
+
+
 def peers_us_by_sector(symbol: str, sector: str, n: int = 10) -> tuple[list[str], str | None]:
     """S&P500 밖 종목: info 섹터와 GICS 섹터를 매칭해 후보 구성 (근사)."""
     sp = get_sp500()
-    # yahoo 섹터명 → GICS 섹터명 근사 매핑
-    m = {
-        "Technology": "Information Technology", "Financial Services": "Financials",
-        "Consumer Cyclical": "Consumer Discretionary", "Consumer Defensive": "Consumer Staples",
-        "Healthcare": "Health Care", "Communication Services": "Communication Services",
-        "Industrials": "Industrials", "Energy": "Energy", "Utilities": "Utilities",
-        "Basic Materials": "Materials", "Real Estate": "Real Estate",
-    }
-    gics = m.get(sector, sector)
+    gics = YAHOO_TO_GICS_SECTOR.get(sector, sector)
     pool = sp[sp["Sector"] == gics]["Symbol"].tolist()
     if not pool:
         return [symbol], None

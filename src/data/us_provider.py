@@ -4,13 +4,46 @@ from __future__ import annotations
 import pandas as pd
 import yfinance as yf
 
-from .base import (PRICE_PERIOD, DataProvider, build_peer_table,
-                   extract_financials, extract_ttm, fetch_index_prices,
-                   fetch_info_metrics, fetch_price_pair,
+from .base import (PRICE_PERIOD, SHARE_CLASS_GAP, DataProvider, _info_has_substance,
+                   build_peer_table, extract_financials, extract_ttm_and_shares,
+                   fetch_index_prices, fetch_info_metrics, fetch_price_pair,
                    fill_self_from_financials, trim_peers)
-from .models import CompanyData, Consensus, recomm_label
+from .models import CompanyData, Consensus, SourceUnavailable, recomm_label
 from .parallel import gather
-from .universe import detect_financial, find_us, peers_us_by_sector, select_peers_us
+from .universe import (detect_financial, find_us, gics_sector_us, peers_us_by_sector,
+                       select_peers_us)
+
+# 야후 종목 정보(info · quoteSummary) 통로만 막혔을 때의 안내. 운영(Render)에서 2026-09-24부터
+# 그 통로만 401을 받았는데 yfinance가 예외를 삼키고 빈 info를 돌려줘, 그 실패가
+# *"상장폐지·거래정지 종목"*이라는 틀린 원인으로 나갔다. 시세·재무제표 통로는 살아 있었다.
+INFO_UNAVAILABLE_MESSAGE = ("미국 종목 정보 원천(야후)이 지금 응답하지 않습니다 — "
+                            "잠시 뒤 다시 시도해 주세요.")
+SHARES_FROM_STATEMENT_WARNING = (
+    "야후 종목 정보를 받지 못해 주식수를 최근 분기 재무상태표(전 클래스 합) 기준으로 "
+    "썼습니다 — 컨센서스·공식 배수(PER·PBR)·피어 지표는 빠집니다.")
+
+
+def _shares_from_info(info: dict) -> float | None:
+    """info의 주식수(전 클래스 환산). **옛 스키마 항목이면 그 `shares`를 믿지 않는다.**
+
+    `fetch_info_metrics`의 캐시 이름은 일부러 올리지 않았다(밤 계수 빌드의 원천 기억 —
+    그 함수의 주석 참고). 그래서 `shares`가 '조회 클래스 주식수'이던 때의 항목이 TTL 안에서,
+    또는 원천 실패로 낡은 값을 대신 줄 때 섞여 올 수 있다. 새 항목에는 늘 `shares_class`
+    키가 있다 — 없으면 옛 것이고, 같은 스냅숏의 `시총 ÷ 가격`으로 다시 구한다(새 정의의
+    둘째 후보와 같은 식). 그것도 안 되면 None — 분기 재무상태표가 정한다.
+    """
+    if "shares_class" in info:
+        return info.get("shares")
+    mcap, px = info.get("market_cap"), info.get("price")
+    try:
+        return float(mcap) / float(px) if mcap and px and float(px) > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _us_shares_and_ttm(sym: str, shares: float | None):
+    """(TTM, 경고, 주식수, 재무상태표에서 왔나) — 태스크마다 자기 Ticker를 만든다."""
+    return extract_ttm_and_shares(yf.Ticker(sym), shares)
 
 
 def _us_price_pair(sym: str):
@@ -137,22 +170,31 @@ class USProvider(DataProvider):
         # 실패한 경우 아래 태스크들은 빈 정보로 돌지만, 그 결과는 조인에서 버려진다.
         info_got = gather([("info", lambda: fetch_info_metrics(sym))])["info"]
         self_info = info_got.or_else({})
+        # '없음'과 '못 받음'을 가르는 판정. info가 예외로 실패했든 빈 응답이든 같은 뜻이다 —
+        # 시세·재무가 살아 있으면 아래에서 재무상태표 주식수로 분석을 세운다.
+        info_ok = _info_has_substance(self_info)
 
         name = meta["name"] if meta["in_sp500"] else (self_info.get("name") or sym)
         sector = meta["sector"] or self_info.get("sector") or ""
         industry = self_info.get("industry") or meta.get("sub_industry") or ""
         # AI가 덮어쓰기 **전**의 GICS 섹터를 붙잡아 둔다 — 회귀 계수표와 금융업 판별이
         # 조회하는 문자열이 이것이다(ADR-0044). KR은 `meta["sector"]`가 그 자리다.
-        sector_official = sector
-        shares = self_info.get("shares")
+        # S&P 500 밖이면 야후 이름('Technology')이 아니라 GICS 이름이어야 계수표에 맞는다 —
+        # S&P 1500 표(400·600 포함, 회귀 학습 표본) → 야후→GICS 대응표 → 원문 순.
+        if meta["in_sp500"] and meta["sector"]:
+            sector_official, sector_src = meta["sector"], "sp500"
+        else:
+            sector_official, sector_src = gics_sector_us(sym, self_info.get("sector"))
+        shares_info = _shares_from_info(self_info)
 
         # 이 다섯은 서로 모른다. 제출 순서 = 느린 것부터(Gemini가 단독 최대 병목이다).
         got = gather([
             ("ai", lambda: _ai_classify_us(name, industry or sector)),
             ("fin", lambda: extract_financials(yf.Ticker(sym))),
             ("price", lambda: _us_price_pair(sym)),
-            # yfinance는 스레드 안전이 보장되지 않아 태스크마다 자기 Ticker를 만든다.
-            ("ttm", lambda: extract_ttm(yf.Ticker(sym), shares)),
+            # 주식수를 info에서 못 얻었으면 이 태스크가 분기 재무상태표에서 정한다
+            # (있으면 그대로 넘겨 정상 경로의 호출 수가 같다).
+            ("ttm", lambda: _us_shares_and_ttm(sym, shares_info)),
             ("index", lambda: fetch_index_prices("^GSPC", PRICE_PERIOD)),
         ], stage="자료 수집")
 
@@ -166,28 +208,57 @@ class USProvider(DataProvider):
         financials, w = got["fin"].unwrap()
         warnings += w
 
-        info_got.unwrap()      # info 자체가 실패했다면 이제 올린다(시세 안내문 다음이다)
+        # info 자체의 실패는 더 이상 여기서 올리지 않는다 — 주식수를 재무상태표에서 찾을 수
+        # 있으면 분석이 서고, 못 찾으면 아래에서 '원천 장애'로 말한다(시세 안내문 다음이다).
+        ttm_got = got["ttm"]
+        if ttm_got.ok:
+            ttm, ttm_w, shares, shares_from_stmt = ttm_got.value
+        else:          # TTM 태스크 자체가 터졌다 — 그 예외는 순차 시절 자리(주식수 확인 뒤)에서 올린다
+            ttm, ttm_w, shares, shares_from_stmt = None, [], shares_info, False
 
         price = float(prices.iloc[-1])
-        mcap = self_info.get("market_cap") or (price * shares if shares else None)
-        if not shares or not mcap:
+        fin_ccy = self_info.get("financial_currency")
+        if not shares:
+            if not info_ok:
+                raise SourceUnavailable(INFO_UNAVAILABLE_MESSAGE)
             raise ValueError(
                 f"'{name}({sym})' 주식수·시가총액을 확인하지 못했습니다 — 상장폐지·거래정지 "
                 "종목이거나 데이터가 불완전할 수 있어요.")
+        if shares_from_stmt and not fin_ccy and sector_src not in ("sp500", "sp1500"):
+            # info가 없으면 재무 통화도 모른다. S&P 1500 밖이면 ADR(재무 TWD·주가 USD 등)일 수
+            # 있고, 그때 재무상태표 주식수는 증서가 아니라 본주 단위라 주당 값이 이중으로
+            # 어긋난다. 오염된 값보다 계산 불가가 정직하다(ADR-0011).
+            raise SourceUnavailable(INFO_UNAVAILABLE_MESSAGE)
+        mcap = self_info.get("market_cap") or price * shares
 
-        ttm, w = got["ttm"].unwrap()
-        warnings += w
+        if shares_from_stmt:
+            warnings.append(SHARES_FROM_STATEMENT_WARNING)
+        else:
+            cls = self_info.get("shares_class")
+            if cls and float(cls) > 0 and abs(float(shares) / float(cls) - 1.0) > SHARE_CLASS_GAP:
+                warnings.append(
+                    f"주식수를 전 클래스 기준으로 환산했습니다(상장 클래스 주식수의 "
+                    f"{float(shares) / float(cls):.2f}배) — 순이익·자본이 회사 전체 값이라 "
+                    "주당 값을 같은 기준에 맞춥니다.")
+        warnings += ttm_w
+        if not ttm_got.ok:
+            ttm_got.unwrap()
 
         # ADR은 재무를 본국 통화로 공시하는데 주가는 달러다. 그대로 나누면 지표가 환율배만큼
         # 틀어지므로(실측: TSMC 자체 PER 0.93, 야후 공시 35.60) 분석 계층이 해당 지표를
         # 막을 수 있게 통화를 실어 보낸다. 환율 변환은 ADR 비율(1 증서 = 보통주 몇 주)이
         # 무료 소스에 없어 별도 설계가 필요하다.
-        fin_ccy = self_info.get("financial_currency")
         if fin_ccy and str(fin_ccy).upper() != "USD":
             warnings.append(
                 f"재무제표가 {fin_ccy}로 공시되는데 주가는 USD입니다(ADR 등) — 주가를 재무 값으로 "
                 "나누는 지표(PER·PBR·PSR·EV/EBITDA)와 적정가 ①②③은 환율만큼 어긋나 "
                 "N/A 처리합니다. 컨센서스 선행이익 방법만 사용합니다.")
+        if sector_src == "raw" and sector_official:
+            # 계수표(GICS 이름)에 없는 라벨은 회귀에서 조용히 '기타'(업종 효과 0)가 된다 —
+            # 그 '조용히'가 ADR-0044 사고의 본질이라 말로 남긴다.
+            warnings.append(
+                f"업종 라벨 '{sector_official}'을(를) GICS 섹터로 옮기지 못해 적정 배수 회귀에서 "
+                "업종 효과 없이('기타') 계산합니다.")
 
         index_prices = got["index"].unwrap()
 
@@ -261,8 +332,13 @@ class USProvider(DataProvider):
         )
         if not consensus.has_any():
             consensus = None
-            warnings.append("애널리스트 컨센서스가 없는 종목입니다 "
-                            "(커버리지 없음 — 소형주에 흔함).")
+            if info_ok:
+                warnings.append("애널리스트 컨센서스가 없는 종목입니다 "
+                                "(커버리지 없음 — 소형주에 흔함).")
+            else:
+                # info를 못 받았으면 '없다'가 아니라 '못 받았다'다 — 커버리지와 무관하다.
+                warnings.append("애널리스트 컨센서스를 받지 못했습니다 "
+                                "(야후 종목 정보가 응답하지 않음 — 커버리지 유무와 무관).")
 
         official = {
             "PER": self_info.get("per"), "PBR": self_info.get("pbr"),
@@ -270,7 +346,8 @@ class USProvider(DataProvider):
             "source": "Yahoo Finance",
             "데이터출처": {
                 "주가": "Yahoo Finance 수정종가",
-                "주식수·시가총액": "Yahoo Finance",
+                "주식수·시가총액": ("Yahoo Finance 분기 재무상태표(종목 정보 미수신)"
+                                   if shares_from_stmt else "Yahoo Finance"),
                 "재무제표": "Yahoo Finance",
                 "공식 멀티플": "Yahoo Finance",
                 "피어 선정": basis or "업종 분류 불명",
