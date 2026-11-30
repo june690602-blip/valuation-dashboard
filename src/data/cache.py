@@ -46,8 +46,24 @@ def _lock_for(key: str) -> threading.Lock:
         return lock
 
 
-def single_flight_memo(maxsize: int = 8):
+# `single_flight_memo`의 TTL 시계. **벽시계가 아니라 단조 시계**다 — 서버 시각이 NTP 보정
+# 등으로 뒤로 가도 항목이 '미래에 저장된 것'이 되어 영원히 안 낡는 일이 없다.
+# 모듈 속성으로 두고 호출 때마다 찾아 쓰는 것은 테스트가 갈아 끼울 수 있게 하려는 것이다
+# (`time.monotonic` 자체를 바꾸면 스레드 락의 대기 시간까지 흔들린다).
+_clock = time.monotonic
+
+
+def single_flight_memo(maxsize: int = 8, ttl_sec: float | None = None):
     """`lru_cache`처럼 기억하되, **같은 키를 동시에 두 번 계산하지 않는다**(ADR-0047).
+
+    **`ttl_sec`가 있으면 저장한 지 그만큼 지난 항목은 miss로 본다.** 수명은 *저장한
+    시각*부터 재고 **적중해도 늘지 않는다.** 이게 없어서 실제로 물었다(2026-11 감사):
+    `_pipeline`에 만료가 없었고 적중마다 `move_to_end` 하므로, **자주 조회되는 종목일수록
+    영원히 안 밀려났다** — 운영의 삼성전자가 두 달 넘게 9월 23일 주가(기동 예열 때 담긴
+    값)로 나갔다. 서버의 30분 캐시는 제대로 만료됐는데, 다시 계산할 때 이 메모가 옛 `d`를
+    꺼냈다. 만료된 항목은 발견한 자리에서 지워 메모리를 돌려준다.
+    `None`(기본값)이면 예전처럼 크기로만 밀려난다 — **살아 있는 시장 데이터를 담는 메모라면
+    반드시 TTL을 줄 것.**
 
     `lru_cache`는 호출 **중에** 락을 잡지 않는다. 그래서 같은 종목을 두 사람이 동시에
     조회하면 둘 다 miss를 보고 **둘 다** 파이프라인을 돌린다. 이 데코레이터는
@@ -80,10 +96,14 @@ def single_flight_memo(maxsize: int = 8):
         guard = threading.Lock()
 
         def hit(key):
-            """(맞았나, 값) — `guard`를 잡은 채 부른다."""
+            """(맞았나, 값) — `guard`를 잡은 채 부른다. 만료된 항목은 지우고 miss."""
             if key in store:
-                store.move_to_end(key)
-                return True, store[key]
+                stored_at, value = store[key]
+                if ttl_sec is not None and _clock() - stored_at >= ttl_sec:
+                    del store[key]
+                    return False, None
+                store.move_to_end(key)   # 밀려나는 순서만 바꾼다 — 수명은 늘지 않는다
+                return True, value
             return False, None
 
         @wraps(fn)
@@ -114,7 +134,7 @@ def single_flight_memo(maxsize: int = 8):
                         return cached
                     result = fn(*args, **kwargs)   # 예외는 그대로 올린다(기억하지 않는다)
                     with guard:
-                        store[key] = result
+                        store[key] = (_clock(), result)
                         store.move_to_end(key)
                         while len(store) > maxsize:
                             store.popitem(last=False)
@@ -132,6 +152,7 @@ def single_flight_memo(maxsize: int = 8):
                 store.clear()
 
         wrapper.cache_clear = cache_clear
+        wrapper.ttl_sec = ttl_sec   # 사용처가 수명을 갖는지 테스트가 확인한다
         return wrapper
 
     return deco
