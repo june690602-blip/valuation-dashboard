@@ -120,12 +120,15 @@ def _known_latest(panel: pd.DataFrame, raw: Path) -> pd.DataFrame:
     """각 행의 (t 시점에 공시돼 있던 최신 자본총계, 최신 순이익).
 
     *"공시돼 있던"*은 패널을 지은 규칙을 그대로 부른다(`backtest_panel.effective_filed`).
-    최신값은 `CompanyData.latest()`와 같게 **결측이 아닌 마지막 값**이다.
+    최신값은 `CompanyData.latest()`와 같게 **결측이 아닌 마지막 값**이다 — 패널의 `pbr` 열이
+    그렇게 만들어졌다. 그래서 최신 회계연도의 값이 비어 있으면 **더 옛 해의 값**이 온다.
+    그런 행을 `*_stale`로 표시해 몇 행인지 알릴 수 있게 한다(한국 수십 행 · 미국 수백 행).
     """
     from backtest_panel import effective_filed
 
     eq = np.full(len(panel), np.nan)
     ni = np.full(len(panel), np.nan)
+    stale = {"total_equity": np.zeros(len(panel), bool), "net_income": np.zeros(len(panel), bool)}
     pos = {c: i for i, c in enumerate(panel.columns)}
     by_code: dict[str, list[int]] = {}
     for i, code in enumerate(panel["code"].to_numpy()):
@@ -145,7 +148,10 @@ def _known_latest(panel: pd.DataFrame, raw: Path) -> pd.DataFrame:
                     s = pd.to_numeric(known[col], errors="coerce").dropna()
                     if len(s):
                         out[i] = float(s.iloc[-1])
-    return pd.DataFrame({"equity": eq, "net_income": ni}, index=panel.index)
+                        stale[col][i] = s.index[-1] != known.index[-1]
+    return pd.DataFrame({"equity": eq, "net_income": ni,
+                         "equity_stale": stale["total_equity"],
+                         "net_income_stale": stale["net_income"]}, index=panel.index)
 
 
 def attach(panel: pd.DataFrame, raw: Path | None) -> tuple[pd.DataFrame, list[str]]:
@@ -182,14 +188,17 @@ def attach(panel: pd.DataFrame, raw: Path | None) -> tuple[pd.DataFrame, list[st
                          f"{rho:.4f} ({int(both.sum()):,}행)")
     elif known is not None:
         out[PBR] = known["equity"].where(known["equity"] > 0) / out["mcap"]
-        notes.append("1/PBR — 패널에 `pbr` 열이 없어 raw의 자본총계 ÷ 패널 시총으로 만들었다")
+        notes.append("1/PBR — 패널에 `pbr` 열이 없어 raw의 자본총계 ÷ 패널 시총으로 만들었다"
+                     f"(최신 회계연도 값이 비어 더 옛 해의 자본을 쓴 행 "
+                     f"{int(known['equity_stale'].sum()):,})")
     else:
         notes.append("※ 1/PBR을 만들 수 없다 — 패널에 `pbr` 열도 raw/도 없다")
 
     if known is not None:
         out[EP] = known["net_income"] / out["mcap"].where(out["mcap"] > 0)
         notes.append(f"E/P — raw의 순이익 ÷ 패널 시총. 적자 {int((out[EP] < 0).sum()):,}행을 "
-                     f"그대로 뒀다(순위 최하위)")
+                     f"그대로 뒀다(순위 최하위). 최신 회계연도 값이 비어 더 옛 해의 순이익을 쓴 행 "
+                     f"{int(known['net_income_stale'].sum()):,}")
     else:
         notes.append("※ E/P는 건너뛴다 — raw/가 없다(`--data-root`로 raw가 있는 data 폴더를 줘라)")
     return out, notes
@@ -302,8 +311,12 @@ def sentence(s: dict, base: str, test: str = "주 검정") -> list[str]:
     `test`는 이 줄이 주 검정인지 부 결과인지다 — 성공선은 같고 **이름만** 다르다.
     부 결과가 통과했다고 주 검정의 문장을 바꾸지 않는다(사전등록).
     """
-    ic, t, _pos, _k = s["ic_g"]
+    ic, t, _pos, k = s["ic_g"]
     who = f"기준선({base})"
+    if k < MIN_T_DATES:
+        # 성공선의 t를 낼 수 없는 창이다. '실패'나 '구별되지 않는다'가 아니라 못 잰 것이다.
+        return [f"잴 수 있는 시점이 {k}개뿐이라 t를 낼 수 없다 — 이 창에서는 **잴 수 없다**"
+                f"(시점 {MIN_T_DATES}개 이상이 필요하다)"]
     lines = [f"판정 단독: IC {ic:+.3f} · t {t:.2f} → "
              + ("**양의 상관이 있었다**" if _stands(s["ic_g"]) else "**상관은 확인되지 않았다**")]
     if not _stands(s["ic_g"]):

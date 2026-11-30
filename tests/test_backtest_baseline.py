@@ -159,6 +159,16 @@ class PrimaryTestRuleTest(unittest.TestCase):
         self.assertIn("잴 바탕이 없다", text)
         self.assertNotIn("넘어 보탰다", text)
 
+    def test_시점이_4개_미만이면_실패가_아니라_잴_수_없다고_쓴다(self):
+        """t를 못 내는 창에서 '실패 · 역방향도 t ≤ 2'를 찍으면 재지 않은 것을 잰 것처럼 읽힌다."""
+        nan = float("nan")
+        s = {"ic_g": (0.17, nan, 3, 3), "ic_b": (0.23, nan, 3, 3), "diff": (-0.06, nan, 0, 3),
+             "g|b": (-0.01, nan, 2, 3), "b|g": (0.16, nan, 3, 3)}
+        text = " ".join(BL.sentence(s, "1/PBR"))
+        self.assertIn("잴 수 없다", text)
+        for word in ("실패", "구별되지 않는다", "확인되지 않았다", "넘어 보탰다"):
+            self.assertNotIn(word, text)
+
     def test_역방향이_서면_기준선으로_설명된다고_쓴다(self):
         s = {"ic_g": (0.123, 4.41, 5, 5), "ic_b": (0.146, 3.97, 5, 5),
              "diff": (-0.024, -1.18, 1, 5), "g|b": (0.013, 0.52, 3, 5),
@@ -167,6 +177,40 @@ class PrimaryTestRuleTest(unittest.TestCase):
         self.assertIn("거의 전부 설명되며", text)
         self.assertIn("확인되지 않았다", text)
         self.assertNotIn("못했다", text)                          # IC 차 t가 −2를 못 넘는다
+
+
+class F2UnmeasurableTest(unittest.TestCase):
+    """F2 — **잴 수 없는 것은 '실패'가 아니다.** 바구니가 얇으면 None이 돌아와야 한다.
+
+    옛 코드는 한 시점도 못 잰 `nan`을 '실패'로 찍었다(다른 바구니에서 돌고 있었다).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.C = _load("check_backtest_combos")
+
+    def _fv(self, diffs):
+        years = (2021, 2022, 2023, 2024, 2025)
+        return pd.DataFrame({
+            "date": [pd.Timestamp(f"{y}-06-01") for y in years], "year": years,
+            "n_bucket": 100, "n_hi": 30, "n_lo": 30, "ret_hi": 0.0, "ret_lo": 0.0,
+            "ic_in_bucket": 0.0, "diff": diffs})
+
+    def _quiet(self, fv):
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.C._print_f2(fv, "시험", 0.03)
+
+    def test_한_시점도_못_재면_None이다(self):
+        self.assertIsNone(self._quiet(self._fv([np.nan] * 5)))
+
+    def test_한_시점만_재면_t가_없으니_None이다(self):
+        self.assertIsNone(self._quiet(self._fv([0.10, np.nan, np.nan, np.nan, np.nan])))
+
+    def test_잴_수_있으면_통과와_실패를_가른다(self):
+        self.assertTrue(self._quiet(self._fv([0.05, 0.06, 0.05, 0.07, 0.06])))
+        self.assertFalse(self._quiet(self._fv([0.05, -0.20, 0.05, 0.07, -0.60])))
 
 
 class HorizonBuildTest(unittest.TestCase):

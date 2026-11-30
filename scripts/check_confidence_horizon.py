@@ -4,9 +4,12 @@
     python scripts/check_confidence_horizon.py --market US
     python scripts/check_confidence_horizon.py --all-dates   # ADR-0043에 실린 표 그대로
 
-**완전관측 시점만 채점한다**(사전등록 `docs/review/2026-11-30-기준선-사전등록.md`).
+**완전관측 시점만 채점하고, 한국은 조정누락 관문을 건다**(사전등록
+`docs/review/2026-11-30-기준선-사전등록.md` 표본 규칙 2·3).
 지평 끝이 데이터 끝을 넘는 시점은 폐지 종목만 남은 단면이라 버린다. ADR-0043의 5년 줄은
-그런 시점 하나를 평균에 넣고 있었다 — 그 표를 그대로 다시 내려면 `--all-dates`를 준다.
+그런 시점 하나를 평균에 넣고 있었다. 그리고 그 표의 수익률에는 ADR-0033의 관문이 없어서
+**간격(Q5−Q1)이 조정누락 주가에 끌려 있었다** — '낮음'의 1년 간격이 17.1%에서 7.4%가 된다
+(IC는 순위라 거의 안 움직인다). 옛 표를 그대로 다시 내려면 `--all-dates`를 준다(둘 다 끈다).
 
 ## 무엇을 재나
 
@@ -46,7 +49,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import backtest_baseline as BL  # noqa: E402
 from check_backtest_combos import NORM, REL, RIM, _plain, score_date  # noqa: E402
-from check_backtest_horizon import HORIZONS, MIN_T_DATES, _t, build  # noqa: E402
+from check_backtest_horizon import (GUARD_MARKETS, HORIZONS,  # noqa: E402
+                                    MIN_T_DATES, _t, build)
 
 from src.analysis.valuation import METHOD_WEIGHTS, confidence_grade  # noqa: E402
 from src.analysis.warranted import effective_axes  # noqa: E402
@@ -137,7 +141,8 @@ def main() -> int:
     ap.add_argument("--data-root", type=Path, default=ROOT / "data",
                     help="패널·raw를 읽을 data 폴더(다른 작업 트리의 것을 줄 수 있다)")
     ap.add_argument("--all-dates", action="store_true",
-                    help="완전관측으로 거르지 않는다 — ADR-0043에 실린 표를 그대로 다시 낸다")
+                    help="완전관측으로 거르지 않고 조정누락 관문도 걸지 않는다 — "
+                         "ADR-0043에 실린 표를 그대로 다시 낸다")
     args = ap.parse_args()
     base = BL.base_dir(args.market, args.data_root)
     p = base / "panel.parquet"
@@ -152,18 +157,21 @@ def main() -> int:
             panel[m] = np.nan
     print(f"[{args.market}] 패널 {len(panel):,}행 · 시점 {panel['date'].nunique()}개")
 
-    panel = build(panel, base / "raw")
+    guard = not args.all_dates and args.market in GUARD_MARKETS
+    panel = build(panel, base / "raw", guard=guard)
     data_end = panel.attrs["data_end"]
     dates = sorted(panel["date"].unique())
     complete = {k: (None if args.all_dates else BL.complete_dates(dates, data_end, d))
                 for k, d in HORIZONS.items()}
     panel = grade_rows(panel, args.market)
     if args.all_dates:
-        print("※ `--all-dates` — 채점되는 모든 시점을 쓴다(ADR-0043의 표). 지평이 데이터 끝을"
-              " 넘는 시점은 **폐지 종목만 남은 단면**이다.")
+        print("※ `--all-dates` — 채점되는 모든 시점을 쓰고 조정누락 관문을 걸지 않는다"
+              "(ADR-0043의 표).\n   지평이 데이터 끝을 넘는 시점은 **폐지 종목만 남은 단면**이고,"
+              " 간격(Q5−Q1)은 조정누락 주가에 끌려 있다.")
     else:
         print(f"데이터 끝 {data_end.date()} — 완전관측 시점만 채점한다: "
               + " · ".join(f"{k} {len(v)}시점" for k, v in complete.items()))
+        print("조정누락 관문(ADR-0033) " + ("켬" if guard else "끔 — 미국에는 일간 제한폭이 없다"))
 
     # ── A. 등급 분포 — 3단이라고 말하면서 실제로 몇 단인가 ──────────
     print("\nA. 등급 분포 — **3단 배지가 실제로 몇 단인가**")

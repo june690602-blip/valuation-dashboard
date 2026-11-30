@@ -349,7 +349,12 @@ def _print_f2(fv: pd.DataFrame, bucket: str, floor: float) -> bool | None:
           f"  (바구니 안 IC 평균 {np.nanmean(out['ic_in_bucket']):.3f})")
     print(f"  통과 조건: 차 ≥ {floor:.1%} 이고 t > 2  "
           f"(바구니 {FS_HIGH[0]}~{FS_HIGH[1]}점 vs {FS_LOW[0]}~{FS_LOW[1]}점, 개정 4가 못 박은 그대로)")
-    return bool(diff >= floor and np.isfinite(tval) and tval > 2)
+    if not np.isfinite(tval):
+        # 잴 수 있는 시점이 하나뿐이면 t가 없다. 통과 조건의 절반을 못 잰 것이므로
+        # '실패'가 아니라 '잴 수 없다'이다.
+        print("  t를 낼 수 없다(잰 시점이 2개 미만) — **잴 수 없다**")
+        return None
+    return bool(diff >= floor and tval > 2)
 
 
 def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
@@ -388,7 +393,8 @@ def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
     # 개정 4의 바구니는 옛 5등급 라벨이다. **그 라벨이 패널에 있는지 먼저 확인한다** —
     # 없으면 '실패'가 아니라 '사전등록한 대로는 잴 수 없다'이다.
     labels = set(panel["verdict"].dropna().unique())
-    ok2, fv = False, None
+    ok2: bool | None = None            # None = 잴 수 없었다. **False와 다르다**
+    fv = None
     if LEGACY_BIG_UNDER not in labels:
         print(f"\n[F2] ※ 패널의 `verdict` 열에 '{LEGACY_BIG_UNDER}'가 없다"
               f"(있는 라벨: {sorted(labels)}).\n     개정 4가 못 박은 바구니가 이 패널에"
@@ -398,7 +404,7 @@ def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
         res = _print_f2(fv, f"'{LEGACY_BIG_UNDER}' 바구니 안에서 F-Score가 가르나 — **핵심 가설**"
                             " · 개정 4가 못 박은 바구니(패널의 옛 라벨)", F2_DIFF_FLOOR)
         print("  → F2 **측정 불가**" if res is None else f"  → F2 {'통과' if res else '실패'}")
-        ok2 = bool(res)
+        ok2 = res
     _print_f2(fscore_within_verdict(panel, BL.verdict_now(panel) == TOP_NOW),
               f"(참고) '{TOP_NOW}' 바구니 — 지금 화면의 최상위 등급(다시 판정한 것)."
               " **사전등록한 바구니가 아니다**", F2_DIFF_FLOOR)
@@ -428,13 +434,18 @@ def report_fscore(panel: pd.DataFrame, keep: dict) -> None:
 
     # ── 개정 4가 미리 정한 판단표 ──
     print(f"\n{'─' * 78}\n[판단] 개정 4가 숫자를 보기 전에 정한 것")
-    if ok2:
+    if ok2 is None:
+        # 판단표는 F2의 통과/실패로 갈린다. 못 쟀으면 어느 줄도 고를 수 없다 —
+        # 'F2 실패' 줄을 찍으면 재지 않은 것을 잰 것처럼 말하게 된다.
+        print("  F2를 **잴 수 없었다** → 개정 4의 판단표를 **적용할 수 없다.** 화면에 넣지 않는"
+              " 것은 그대로다(ADR-0034 결정 3 — 무기한 보류).")
+    elif ok2:
         print("  F2 통과 → **품질 층으로 넣는다.** 판정 문구를 F-Score와 함께 읽게 한다.")
     elif ok1:
         print("  F2 실패·F1 통과 → **넣지 않는다.** 예측은 하지만 우리 판정과 겹친다는 뜻이다.")
     else:
         print("  F1·F2 둘 다 실패 → **넣지 않는다.** 문헌에 있어도 넣지 않는다.")
-    if ok3 and not ok2:
+    if ok3 and ok2 is False:
         print("  F3만 통과 → **채택 근거로 쓰지 않는다**(파생 통계, ADR-0031의 교훈).")
     if fv is not None:
         fv.to_csv(OUT / "fscore_by_date.csv", index=False)
