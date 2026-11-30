@@ -159,7 +159,7 @@ def reparse(rows: pd.DataFrame) -> pd.DataFrame:
                         slot[c] = v
                         if c == "ni_parent":
                             src[yr] = tag
-                if "net_income" in vals and yr not in src and not pd.isna(vals["net_income"])                         and tag == "fallback":
+                if tag == "fallback" and not pd.isna(vals.get("net_income", np.nan)):
                     src.setdefault(yr, "fallback")
     finally:
         od.DART_MAP = saved
@@ -188,6 +188,40 @@ def share_ratio(sh: dict) -> float | None:
     return float(k) if K_BOUNDS[0] <= k <= K_BOUNDS[1] else None
 
 
+SPLIT_BAND = (2 / 3, 1.5)   # 보통주 수가 이 밖으로 달라졌으면 분할·병합·감자로 본다
+
+
+def share_rule(sh: dict, common_now: float) -> float | None:
+    """`S1` — 지금의 전 클래스 유통주식수. **비율이 아니라 절대 수에서 출발한다.**
+
+    처음에는 `(유통 합계 ÷ 보통주 발행수)` 비율을 지금의 보통주 수에 곱했다(위 `share_ratio`).
+    그 식은 결산일 뒤에 **자사주를 소각한** 회사에서 소각분을 두 번 뺀다 — 소각은 발행수와
+    자기주식을 같이 줄일 뿐 유통주식수는 그대로인데, 줄어든 발행수에 옛 비율을 또 곱하기
+    때문이다. 실측: SK하이닉스·KB금융·삼성물산·두산의 BPS가 네이버 공시값에서 4~14% 멀어졌다.
+
+    그래서 결산일의 **유통주식수(절대 수)** 를 쓰고, 그 뒤 보통주 수가 달라진 이유를 가른다.
+      · 크게 달라짐(분할·병합·감자) → 같은 비율로 늘리거나 줄인다
+      · 늘었음(증자)               → 늘어난 만큼 유통주식이 는 것이다
+      · 줄었음(소각)               → 유통주식수는 그대로. 다만 지금의 발행수를 넘을 수는 없다
+    """
+    cnt = share_counts(sh)
+    if cnt is None or not common_now or common_now <= 0:
+        return None
+    issued_c, floated = cnt
+    rows = [("".join(str(r["se"]).split()), od._num(r["istc_totqy"])) for r in sh.get("rows", [])]
+    total = next((v for k, v in rows if k.startswith(("합계", "계")) and v > 0), issued_c)
+    other_issued = max(total - issued_c, 0.0)           # 우선주 등 다른 클래스의 발행수
+    r = common_now / issued_c
+    if not SPLIT_BAND[0] <= r <= SPLIT_BAND[1]:
+        out = floated * r
+    elif r >= 1:
+        out = floated + (common_now - issued_c)
+    else:
+        out = min(floated, common_now + other_issued)
+    k = out / common_now
+    return float(out) if K_BOUNDS[0] <= k <= K_BOUNDS[1] else None
+
+
 def load_extra(raw_dart: Path, code: str, base_shares: float) -> dict | None:
     """종목 하나의 (지배순이익 열 · S1 비율 · S2 비율 · 곁가지 수치)."""
     rows_p, sh_p = raw_dart / f"rows_{code}.parquet", raw_dart / f"shares_{code}.json"
@@ -200,7 +234,10 @@ def load_extra(raw_dart: Path, code: str, base_shares: float) -> dict | None:
     for c in EXTRA_MAP:
         if c not in fin.columns:
             fin[c] = np.nan
-    k1 = share_ratio(json.loads(sh_p.read_text(encoding="utf-8"))) if sh_p.exists() else None
+    sh = json.loads(sh_p.read_text(encoding="utf-8")) if sh_p.exists() else {}
+    k1r = share_ratio(sh)                                   # 처음 등록한 비율식
+    s1 = share_rule(sh, base_shares)                        # 소각을 가르는 규칙(위 참고)
+    k1 = s1 / base_shares if s1 else None
     last = fin.dropna(subset=["net_income"]).iloc[-1] if fin["net_income"].notna().any() else None
     k2 = None
     if last is not None and base_shares and pd.notna(last.get("eps")) and last["eps"]:
@@ -208,7 +245,7 @@ def load_extra(raw_dart: Path, code: str, base_shares: float) -> dict | None:
         if ni and ni / last["eps"] > 0:
             k = (ni / last["eps"]) / base_shares
             k2 = float(k) if K_BOUNDS[0] <= k <= K_BOUNDS[1] else None
-    return {"fin": fin, "k1": k1, "k2": k2, "fs": rows["fs"].iloc[0]}
+    return {"fin": fin, "k1": k1, "k1r": k1r, "k2": k2, "fs": rows["fs"].iloc[0]}
 
 
 # ── 변형 만들기 ───────────────────────────────────────────────────────
@@ -217,6 +254,7 @@ VARIANTS = {    # 이름: (순이익을 지배 기준으로?, 자본을 옛 연�
     "N1만": (True, False, None),
     "S1만": (False, False, "k1"),
     "N1+S1": (True, False, "k1"),
+    "N1+S1 비율식(처음 등록한 식)": (True, False, "k1r"),
     "N1+S2": (True, False, "k2"),
     "N1+Q1+S1 (제안 전체)": (True, True, "k1"),
 }
@@ -309,8 +347,24 @@ def panel_mode(args, raw_dart: Path) -> int:
     res = {}
     names = [n for i, n in enumerate(VARIANTS)
              if i == 0 or not args.only or any(n.startswith(o) for o in args.only)]
+    # 회귀 계수를 어떻게 둘 것인가 — **두 조건이 다른 것을 잰다.**
+    #   고정(기본): 현행 횡단면으로 적합한 계수를 모든 변형에 쓴다. 화면이 이렇다 — 화면의 계수는
+    #              네이버 PER·PBR로 적합돼 이 변경으로 움직이지 않는다. 종목 자신의 변화만 남는다.
+    #   재적합(--refit): 변형마다 그 횡단면으로 다시 적합한다. 백테스트 패널이 이렇다 — 남의
+    #              순이익이 바뀌어도 계수가 움직여 **전 종목이 조금씩** 움직인다(ADR-0037).
+    fit, kept = bp.build_coefficients, {}
+
+    def capture(snap):
+        kept["coef"] = fit(snap)
+        return kept["coef"]
+
+    print("회귀 계수: " + ("변형마다 재적합(백테스트 조건)" if args.refit
+                          else "현행 계수로 고정(화면 조건)"))
     for name in names:
+        refit_now = args.refit or name == names[0]
+        bp.build_coefficients = capture if refit_now else (lambda snap: kept["coef"])
         res[name] = bp.evaluate(t, variant_data(data, extra, *VARIANTS[name]), h)
+    bp.build_coefficients = fit
     base = res["현행 N0·S0"]
     dist = base["verdict"].value_counts().reindex(list(VERDICTS), fill_value=0)
     print(f"현행 판정 분포: {dist.to_dict()}")
@@ -401,6 +455,110 @@ def coverage(data: dict, extra: dict) -> None:
           f"({(g > np.log(1.05)).mean() * 100:.1f}%) · 20% 넘게 {(g > np.log(1.2)).sum()}곳")
 
 
+# ── 바깥 답안지 (사전등록 §2) ─────────────────────────────────────────
+NAVER_ANNUAL = "https://m.stock.naver.com/api/stock/{code}/finance/annual"
+EOK = 1e8       # 네이버 연간 표의 금액 단위(억원)
+
+
+def _naver_annual(code: str, cache: Path) -> dict:
+    """{'202512': {'BPS': …, 'EPS': …, '지배주주순이익': …}} — 종목별로 굳혀 둔다."""
+    p = cache / f"naver_annual_{code}.json"
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    import requests
+    from src.data.naver import _HEADERS
+    out: dict[str, dict] = {}
+    try:
+        fi = requests.get(NAVER_ANNUAL.format(code=code), headers=_HEADERS,
+                          timeout=15).json().get("financeInfo") or {}
+        for row in fi.get("rowList") or []:
+            if row.get("title") in ("BPS", "EPS", "지배주주순이익", "당기순이익"):
+                for period, cell in (row.get("columns") or {}).items():
+                    out.setdefault(period, {})[row["title"]] = od._num(cell.get("value"))
+    except Exception:
+        return {}
+    p.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    return out
+
+
+def share_counts(sh: dict) -> tuple[float, float] | None:
+    """(보통주 발행주식수, 전 클래스 유통주식수) — 사업보고서 기준일의 **절대 수**."""
+    rows = [("".join(str(r["se"]).split()), od._num(r["istc_totqy"]), od._num(r["tesstk_co"]),
+             od._num(r["distb_stock_co"])) for r in (sh or {}).get("rows", [])]
+    common = [r for r in rows if ("보통" in r[0] or r[0].startswith("의결권있는")) and r[1] > 0]
+    total = [r for r in rows if r[0].startswith(("합계", "계")) and r[1] > 0]
+    if not common or not total:
+        return None
+    t = total[0]
+    floated = t[3] if t[3] > 0 else t[1] - (0.0 if pd.isna(t[2]) else t[2])
+    return float(common[0][1]), float(floated)
+
+
+def answer_key_mode(args, raw_dart: Path) -> int:
+    """정의가 맞는지 — 같은 결산기의 DART 값 ÷ 주식수가 FnGuide 공시 BPS와 같은가.
+
+    **같은 결산기끼리** 견준다(DART 사업연도 ↔ 네이버 연간 열). 그래야 결산일 뒤의 소각·증자가
+    섞이지 않고 **정의만** 남는다.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    codes = [p.stem[5:] for p in sorted(raw_dart.glob("rows_*.parquet"))]
+    metas = {c: json.loads((args.backtest_dir / "raw" / f"meta_{c}.json").read_text(encoding="utf-8"))
+             for c in codes if (args.backtest_dir / "raw" / f"meta_{c}.json").exists()}
+    listed = [c for c in codes if metas.get(c, {}).get("listed", True)]
+    with ThreadPoolExecutor(6) as ex:
+        naver = dict(zip(listed, ex.map(lambda c: _naver_annual(c, raw_dart), listed)))
+    rows = []
+    for c in listed:
+        sh_p = raw_dart / f"shares_{c}.json"
+        sh = json.loads(sh_p.read_text(encoding="utf-8")) if sh_p.exists() else {}
+        cnt = share_counts(sh)
+        fin = reparse(pd.read_parquet(raw_dart / f"rows_{c}.parquet"))
+        if cnt is None or fin.empty or sh.get("year") not in fin.index:
+            continue
+        y = int(sh["year"])
+        fe = pd.Timestamp(fin.at[y, "fiscal_end"]) if "fiscal_end" in fin else pd.Timestamp(y, 12, 31)
+        nv = naver.get(c, {}).get(f"{fe.year}{fe.month:02d}")
+        if not nv:
+            continue
+        f = fin.loc[y]
+        rows.append({"code": c, "issued_c": cnt[0], "out_all": cnt[1],
+                     "eq_parent": f.get("equity_parent"), "eq_now": f.get("total_equity"),
+                     "ni_total": f.get("net_income"), "ni_parent": f.get("ni_parent"),
+                     "nv_bps": nv.get("BPS"), "nv_eps": nv.get("EPS"),
+                     "nv_ni_parent": nv.get("지배주주순이익")})
+    df = pd.DataFrame(rows)
+    print()
+    print(f"════ 바깥 답안지 — 같은 결산기의 네이버(FnGuide) 공시값 · 상장 {len(df)}곳 ════")
+
+    def line(label: str, ours: pd.Series, theirs: pd.Series) -> None:
+        ok = ours.notna() & theirs.notna() & (ours > 0) & (theirs > 0)
+        e = np.log(ours[ok] / theirs[ok]).abs()
+        print(f"  {label:<34} n={int(ok.sum()):4d}  |log 차이| 중앙 {e.median():.4f} · "
+              f"1% 안 {(e < 0.01).mean() * 100:5.1f}% · 5% 밖 {(e > 0.05).mean() * 100:5.1f}%")
+
+    print("[BPS] 네이버 BPS와 견줌")
+    line("S0 지배자본 ÷ 보통주 발행수", df["eq_parent"] / df["issued_c"], df["nv_bps"])
+    line("S1 지배자본 ÷ 전 클래스 유통수", df["eq_parent"] / df["out_all"], df["nv_bps"])
+    diff = (df["out_all"] / df["issued_c"] - 1).abs() > 0.03
+    print(f"  ↓ 두 분모가 3% 넘게 다른 {int(diff.sum())}곳만")
+    line("   S0", (df["eq_parent"] / df["issued_c"])[diff], df["nv_bps"][diff])
+    line("   S1", (df["eq_parent"] / df["out_all"])[diff], df["nv_bps"][diff])
+    print("[순이익] 네이버 '지배주주순이익'(억원)과 견줌")
+    line("N0 연결 총순이익", df["ni_total"] / EOK, df["nv_ni_parent"])
+    line("N1 지배주주 순이익", df["ni_parent"] / EOK, df["nv_ni_parent"])
+    d2 = (df["ni_total"] / df["ni_parent"] - 1).abs() > 0.03
+    print(f"  ↓ 두 순이익이 3% 넘게 다른 {int(d2.sum())}곳만")
+    line("   N0", (df["ni_total"] / EOK)[d2], df["nv_ni_parent"][d2])
+    line("   N1", (df["ni_parent"] / EOK)[d2], df["nv_ni_parent"][d2])
+    print("[EPS] 네이버 EPS와 견줌 — 네이버는 평균 **발행**주식수라 정의가 다르다(참고)")
+    line("N0·S0 총순이익 ÷ 보통주 발행수", df["ni_total"] / df["issued_c"], df["nv_eps"])
+    line("N1·S1 지배순이익 ÷ 전 클래스 유통수", df["ni_parent"] / df["out_all"], df["nv_eps"])
+    if args.out:
+        df.to_csv(args.out, index=False, encoding="utf-8-sig")
+    return 0
+
+
 # ── 화면 경로 (대형주) ────────────────────────────────────────────────
 def live_mode(args, raw_dart: Path) -> int:
     from src.analysis.capital_cost import compute_capital_cost
@@ -431,7 +589,10 @@ def live_mode(args, raw_dart: Path) -> int:
         if ex is None:
             print(f"  {code}: 원문 없음 — kr_definition_fetch.py --codes {code}")
             continue
-        k = ex["k1"] or 1.0
+        s1 = share_rule(json.loads((raw_dart / f"shares_{code}.json").read_text(encoding="utf-8")),
+                        d.shares_outstanding)
+        k = (s1 / d.shares_outstanding) if s1 else 1.0
+        ex["k1"] = k
         fin = d.financials.copy()
         p = ex["fin"]["ni_parent"].reindex(fin.index)
         fin["net_income"] = p.where(p.notna(), fin["net_income"])
@@ -499,7 +660,11 @@ def main() -> int:
     ap.add_argument("--backtest-dir", type=Path, default=ROOT / "data" / "backtest")
     ap.add_argument("--year", type=int, default=2025, help="패널 시점(6월 1일)")
     ap.add_argument("--only", nargs="*", help="이 변형만 잰다(이름의 앞부분)")
+    ap.add_argument("--refit", action="store_true",
+                    help="회귀 계수를 변형마다 다시 적합한다(백테스트 조건). 기본은 고정(화면 조건)")
     ap.add_argument("--live", nargs="*", help="화면 경로로 잴 종목 코드(네트워크 필요)")
+    ap.add_argument("--answer-key", action="store_true",
+                    help="네이버(FnGuide) 공시 BPS·순이익과 정의를 대조한다(네트워크 필요)")
     ap.add_argument("--out", type=Path, help="종목별 결과 CSV")
     args = ap.parse_args()
     warnings.filterwarnings("ignore")
@@ -507,6 +672,8 @@ def main() -> int:
     if not raw_dart.exists():
         print("raw_dart/가 없다 — scripts/kr_definition_fetch.py를 먼저 돌려라.")
         return 1
+    if args.answer_key:
+        return answer_key_mode(args, raw_dart)
     return live_mode(args, raw_dart) if args.live else panel_mode(args, raw_dart)
 
 
