@@ -123,7 +123,9 @@ class VerdictScoreTest(unittest.TestCase):
         v = BL.verdict_now(self._panel())
         under, fair, over = BL.V.VERDICTS
         self.assertEqual(list(v[:3]), [fair, under, over])        # 0.2대 · 1.0대 · −1.1대
-        self.assertIsNone(v.iloc[3])
+        # 못 내린 판정은 **결측**이다 — 그것이 None인지 NaN인지는 판다스 버전이 정한다
+        # (3.x는 문자열 열의 결측을 NaN으로 둔다). 쓰는 쪽은 dropna와 == 뿐이다.
+        self.assertTrue(pd.isna(v.iloc[3]))
         self.assertNotIn("크게 저평가", set(v.dropna()))
 
     def test_문턱의_양쪽이_갈린다(self):
