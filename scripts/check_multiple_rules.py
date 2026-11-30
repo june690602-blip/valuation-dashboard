@@ -34,6 +34,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.stdout.reconfigure(encoding="utf-8")
 
+from src.data.models import issued_ratio                               # noqa: E402
 from src.analysis.scoring import peer_median, sanitize_peer_frame  # noqa: E402
 from src.analysis.warranted import warranted_multiple             # noqa: E402
 from src.data.universe_multiples import coefficients_or_none      # noqa: E402
@@ -159,8 +160,11 @@ def main():
             peer_sz, _n_sz = size_filtered_fwd(sp, d.market_cap)
             q50 = (val.per_q or {}).get(50)
 
-            # ①이 쓰는 것과 **같은** ROE 정의다 (valuation._relative_value: eps / bps).
+            # ①이 쓰는 것과 **같은** ROE 정의다 (valuation._relative_value: 발행주식수 기준
+            # EPS ÷ BPS — ADR-0057). `issued_ratio`를 빼먹으면 ①과 다른 ROE를 재게 된다.
             eps_ttm = d.latest("eps")
+            if eps_ttm is not None:
+                eps_ttm *= issued_ratio(d)
             equity = d.latest("total_equity")
             shares = d.shares_outstanding
             bps = (equity / shares) if (equity and shares) else None

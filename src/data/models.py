@@ -15,13 +15,13 @@ FIN_COLUMNS = [
     "revenue",              # 매출액
     "gross_profit",         # 매출총이익
     "operating_income",     # 영업이익
-    "net_income",           # 당기순이익
+    "net_income",           # 당기순이익 — **지배주주 몫**(주당 값·ROE·판정이 쓰는 값 · ADR-0057)
     "ebitda",               # EBITDA
     "pretax_income",        # 법인세차감전이익
     "tax_expense",          # 법인세비용
     "interest_expense",     # 이자비용 (양수)
     "total_assets",         # 자산총계
-    "total_equity",         # 자본총계(지배)
+    "total_equity",         # 자본 — **지배주주 몫**(BPS·ROE·PBR의 분모)
     "total_liabilities",    # 부채총계
     "current_assets",       # 유동자산
     "current_liabilities",  # 유동부채
@@ -42,6 +42,13 @@ FIN_COLUMNS = [
     "goodwill",             # 영업권
     "intangibles",          # 무형자산 (영업권 포함 총액)
     "buyback",              # 자사주 매입 현금유출 (양수로 정규화)
+    # ── 아래 둘은 **회사 전체**(비지배지분 포함) 값이다 — ADR-0057.
+    # 위 `net_income`·`total_equity`는 주주 몫이라 주가·주당 값과 짝짓는다. 자산·부채처럼
+    # 회사 전체를 재는 값과 짝지을 때는 이쪽을 쓴다: ROA·F-Score(자산이 번 이익),
+    # 부채비율(부채 ÷ 자본총계), EV 다리의 비지배지분(= equity_total − total_equity).
+    # 비지배지분이 없는 회사는 위 두 값과 같다. 없으면 호출부가 주주 몫으로 물러난다.
+    "net_income_total",     # 당기순이익 (비지배지분 포함)
+    "equity_total",         # 자본총계 (비지배지분 포함)
 ]
 
 # 피어 비교 테이블 표준 컬럼 (index=티커)
@@ -85,6 +92,52 @@ def currency_mismatch(d) -> str | None:
     fin_ccy = str(getattr(d, "financial_currency", None) or "").upper()
     px_ccy = str(getattr(d, "currency", "") or "").upper()
     return fin_ccy if fin_ccy and px_ccy and fin_ccy != px_ccy else None
+
+
+def issued_ratio(d) -> float:
+    """φ = 유통주식수 ÷ 발행주식수 (0 < φ ≤ 1). **시장 PER과 짝짓는 EPS**에만 쓴다.
+
+    화면의 회귀 PER은 네이버(FnGuide) PER로 학습되는데 그쪽 EPS는 `지배순이익 ÷ 발행주식수`
+    — 자기주식을 빼지 않는다(상장 934곳 실측). 우리 EPS는 유통주식수로 나눈 값이라, 그대로
+    곱하면 **학습한 것과 다른 정의의 EPS**에 배수를 곱하게 되고 적정가가 종목마다 1/φ만큼
+    커진다(자기주식 10% 이상인 57곳에서 중앙 +6.9%). 그래서 PER을 곱하는 자리(①의 PER 다리 ·
+    ⑤)와 회귀에 넣는 ROE만 φ를 곱해 발행주식수 기준으로 맞춘다. 화면의 PER(지표)도 같은
+    환산을 쓴다 — 피어·네이버 PER과 나란히 놓이는 값이기 때문이다.
+
+    **EPS 자체(`latest("eps")`)는 유통주식수 기준 그대로 둔다.** 자기 과거 PER(② 밴드 · ④의
+    타깃 배수)은 DART의 공시 기본EPS로 만든 것이고 그 EPS가 유통주식수 기준이라, 거기에는
+    환산하지 않은 EPS가 맞는 짝이다. **배수마다 그 배수가 만들어진 EPS 정의를 따른다.**
+
+    BPS는 네이버도 유통주식수라 PBR 다리와 ③ RIM은 손대지 않는다. 발행수를 모르면(미국 ·
+    DART를 못 받은 한국) 1이고, 발행수가 유통수보다 작게 와도 1이다 — EPS를 키우지 않는다.
+
+    **시장이 실제로 어떻게 매기는지도 쟀다**(ADR-0057 · 측정 §12). 화면과 같은 사양의 회귀에
+    `log(발행수 ÷ 유통수)`를 넣으면 계수가 1(유통주식수 기준 값 매김)도 0(발행주식수 기준)도
+    아닌 **약 −1.5**다(95% 구간 −2.2 ~ −0.7) — 시장은 자사주가 많은 회사를 둘보다 더 낮게
+    매긴다. 그래서 어느 EPS를 곱하든 우리 적정가는 그런 회사에서 시장 값보다 높고, 발행주식수
+    기준이 덜 어긋난다. 그 할인을 '적정'으로 볼지는 판단이고, 회귀에 자기주식 항을 넣는 것은
+    회귀 사양을 바꾸는 별도의 일이다(사전등록부터).
+    """
+    issued, out = getattr(d, "shares_issued", None), d.shares_outstanding
+    if not issued or not out or issued <= 0 or out <= 0:
+        return 1.0
+    return min(out / issued, 1.0)
+
+
+def latest_whole(d, whole: str, owners: str) -> float | None:
+    """회사 전체 값(비지배지분 포함)의 최신값. 없으면 주주 몫으로 물러난다 — ADR-0057.
+
+    **기간을 섞지 않는다.** TTM에 주주 몫은 있는데 회사 전체 값이 없으면, `latest()`가 연간
+    값으로 내려가 TTM의 매출·자산·지배자본과 다른 날의 값을 짝짓게 된다. 그때는 같은 기간의
+    주주 몫을 쓴다 — 비지배지분만큼의 차이가 기간 불일치보다 작고 방향을 안다.
+    지표와 판정이 **같은 함수**를 본다(따로 계산하면 EV의 비지배지분이 두 곳에서 달라진다).
+    """
+    ttm = d.ttm
+    has = lambda col: ttm is not None and col in ttm.index and pd.notna(ttm[col])   # noqa: E731
+    if has(owners) and not has(whole):
+        return d.latest(owners)
+    value = d.latest(whole)
+    return value if value is not None else d.latest(owners)
 
 
 class IsETFError(ValueError):
@@ -158,6 +211,8 @@ class CompanyData:
     industry: str
     price: float                # 현재가(최근 종가)
     market_cap: float
+    # **주주 몫을 나눠 갖는 주식 전부** — 전 클래스(보통주+우선주) 합에서 자기주식을 뺀 수다.
+    # 순이익·자본이 우선주주 몫까지 담은 값이라 분모도 그래야 한다(ADR-0057).
     shares_outstanding: float
 
     financials: pd.DataFrame    # 연간 재무 (FIN_COLUMNS, 과거→최신)
@@ -191,6 +246,12 @@ class CompanyData:
     warnings: list = field(default_factory=list)   # 데이터 품질 경고 문구
     is_financial: bool = False                     # 금융업 여부 (지표 마스킹용)
     consensus: Consensus | None = None             # 애널리스트 컨센서스 (없으면 None)
+
+    # 전 클래스 **발행**주식수(자기주식 포함). 회귀 PER을 곱하는 EPS의 분모다 — 화면의 회귀
+    # PER이 네이버(FnGuide) PER로 학습되는데 그쪽 EPS가 `지배순이익 ÷ 발행주식수`라, 같은
+    # 정의의 EPS에 곱해야 한다(ADR-0057). BPS·시총은 위 `shares_outstanding`을 쓴다.
+    # None이면 유통주식수와 같다고 본다(미국 · 한국에서 DART 주식총수현황을 못 받은 경우).
+    shares_issued: float | None = None
 
     # 재무제표가 공시된 통화. 위 currency(주가 통화)와 다르면 ADR 등 통화 혼재 상황이라
     # 주가÷재무 지표를 막아야 한다 — currency_mismatch() 참고. 모르면 None(=검사 안 함).

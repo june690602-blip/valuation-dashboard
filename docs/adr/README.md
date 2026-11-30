@@ -66,4 +66,5 @@
 | [0046](0046-the-peer-loop-was-the-last-queue.md) | 피어 보정 루프가 마지막 줄이었다 — 웜에서 0.01초, 콜드에서 3.60초 | 채택됨 |
 | [0054](0054-the-threshold-is-not-the-thing-to-move.md) | 문턱은 옮길 자리가 아니었다 — 좁히면 두 시장 모두 나빠지고, 미국은 가운데가 문제다 | 채택됨 |
 | [0055](0055-the-budget-goes-to-whoever-has-no-backup.md) | 야후 예산은 받쳐 줄 것이 없는 쪽에 먼저 준다 — 진단 셋이 전부 틀렸었다 | 채택됨 |
+| [0057](0057-numerator-and-denominator-look-at-the-same-side.md) | 분자와 분모는 같은 쪽을 본다 — 한국 순이익은 지배주주 몫, 주당 분모는 전 클래스 주식수 | 채택됨 |
 | [0056](0056-the-predictive-power-was-price-to-book.md) | 판정의 예측력은 1/PBR의 것이었다 — 그리고 '5년에서 무너진다'는 자의 인공물이었다 (ADR-0028·0029 보완·정정) | 채택됨 |

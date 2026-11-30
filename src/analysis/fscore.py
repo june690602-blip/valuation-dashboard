@@ -84,6 +84,16 @@ def _pick(fin, col: str, i: int) -> float | None:
     return _num(fin[col].iloc[-1 - i])
 
 
+def _whole_income(fin, i: int) -> float | None:
+    """자산·현금흐름과 짝짓는 이익 — **회사 전체**(비지배지분 포함) 순이익이다.
+
+    `net_income`은 주주 몫이라(ADR-0057) 총자산으로 나누면 분자만 일부가 된다. Piotroski의
+    ROA·발생액은 회사 전체의 이익을 본다. 그 열이 없거나 그 해가 비면 주주 몫으로 물러난다.
+    """
+    whole = _pick(fin, "net_income_total", i)
+    return whole if whole is not None else _pick(fin, "net_income", i)
+
+
 def fscore(fin, lever_not_increased: bool = False) -> dict | None:
     """(dict) F-Score. 신호가 `FSCORE_MIN_SIGNALS` 미만이면 **None**.
 
@@ -122,7 +132,7 @@ def fscore(fin, lever_not_increased: bool = False) -> dict | None:
     a_beg = _pick(fin, "total_assets", 1)      # t의 기초 = t−1 기말
     a_beg_prev = _pick(fin, "total_assets", 2)  # t−1의 기초 = t−2 기말
 
-    ni, ni_prev = _pick(fin, "net_income", 0), _pick(fin, "net_income", 1)
+    ni, ni_prev = _whole_income(fin, 0), _whole_income(fin, 1)
     ocf = _pick(fin, "ocf", 0)
     rev, rev_prev = _pick(fin, "revenue", 0), _pick(fin, "revenue", 1)
     gp, gp_prev = _pick(fin, "gross_profit", 0), _pick(fin, "gross_profit", 1)

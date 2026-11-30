@@ -37,7 +37,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from src.analysis.valuation import NORMALIZE_WINDOW                    # noqa: E402
 from src.data.opendart import (_fetch_report, _parse_report,           # noqa: E402
-                               get_api_key, get_corp_code_map)
+                               get_api_key, get_corp_code_map,
+                               settle_attribution)
 from src.data.universe import get_kr_listing                           # noqa: E402
 
 # 다섯 축이 실제로 읽는 항목. `total_debt`·`ebitda`는 **DART 매핑에 아예 없다** —
@@ -45,6 +46,8 @@ from src.data.universe import get_kr_listing                           # noqa: E
 NEED = ["revenue", "operating_income", "net_income", "total_equity",
         "total_assets", "total_debt", "cash", "ebitda",
         "pretax_income", "tax_expense"]
+# 주주 몫을 못 가려낸 해를 메울 재료(회사 전체 값) — `settle_attribution`이 읽는다.
+WHOLE = ["net_income_total", "equity_total"]
 
 # 사업보고서를 받아 볼 사업연도. OpenDART의 구조화 재무는 2015년부터다.
 FIRST_YEAR = 2015
@@ -68,9 +71,12 @@ def _depth(key: str, corp: str, years: list[int]) -> tuple[list[int], pd.DataFra
         for yr, vals in parsed.items():
             slot = data.setdefault(int(yr), {})
             for c, v in vals.items():
-                if c in NEED and not pd.isna(v):
+                if c in NEED + WHOLE and not pd.isna(v):
                     slot[c] = v
     df = pd.DataFrame.from_dict(data, orient="index").sort_index() if data else pd.DataFrame()
+    if not df.empty:
+        # 주주 몫을 못 가려낸 해는 `_parse_report`가 비워 둔다 — 제품 경로와 같이 총액으로 메운다.
+        df, _unresolved = settle_attribution(df)
     return ok, df, calls
 
 

@@ -16,6 +16,7 @@ from .base import (PEER_FETCH_WORKERS, PRICE_PERIOD, DataProvider,
                    build_peer_table, extract_financials, extract_ttm,
                    fetch_index_prices, fetch_price_pair,
                    fill_self_from_financials, trim_peers)
+from .kr_shares import get_share_totals, share_basis
 from .models import FIN_COLUMNS, CompanyData, Consensus, recomm_label
 from .naver import fetch_naver_fundamental
 from .opendart import get_dart_financials
@@ -85,7 +86,11 @@ def _dart_financials(code: str):
 
 
 def _shares_and_ttm(yt: str, meta: dict):
-    """(TTM, 경고, 주식수, 주식수 출처) — 주식수 확인과 TTM을 **한 태스크로** 묶는다.
+    """(TTM, 경고, 유통주식수, 주식수 출처, 발행주식수) — 주식수 확인과 TTM을 **한 태스크로** 묶는다.
+
+    주식수는 **전 클래스(보통주+우선주)** 기준이다(ADR-0057). 상장목록의 보통주 수에 DART
+    주식총수현황을 얹어 유통주식수(자기주식 제외)와 발행주식수를 구한다. DART를 못 쓰면
+    보통주 수로 물러나고 발행주식수는 None이다 — 실패했을 때만 경고가 붙는다.
 
     묶는 이유: `extract_ttm(tk, shares)`가 주식수를 필요로 하는데, 그 값은 대개 KRX
     상장목록에 이미 들어 있어 네트워크가 아니다(`tk.info` 폴백은 드물다). 이걸 놓치고
@@ -98,14 +103,23 @@ def _shares_and_ttm(yt: str, meta: dict):
     주식수를 못 찾아도 여기서 예외를 내지 않는다 — 그 안내문은 종목명·코드를 담아야 해서
     조인 쪽이 만든다.
     """
-    shares, source = meta["shares"], "KRX 상장목록"
-    if not shares:
-        shares = (yf.Ticker(yt).info or {}).get("sharesOutstanding")
+    common, source = meta["shares"], "KRX 상장목록"
+    if not common:
+        common = (yf.Ticker(yt).info or {}).get("sharesOutstanding")
         source = "Yahoo Finance"
-    if not shares:
-        return None, [], None, source
+    if not common:
+        return None, [], None, source, None
+    rows, share_w = get_share_totals(meta["ticker"])
+    basis = share_basis(rows, common) if rows else None
+    if rows and basis is None:
+        share_w = share_w + ["DART 주식총수현황을 해석하지 못해 주당 값을 보통주 수만으로 "
+                             "계산합니다 — 우선주와 자기주식이 반영되지 않습니다."]
+    shares = basis.outstanding if basis else float(common)
+    if basis:
+        source = f"DART 주식총수현황(보통주+우선주, 자기주식 제외) · {source}으로 최신화"
     ttm, w = extract_ttm(yf.Ticker(yt), shares)
-    return ttm, w, float(shares), source
+    # 주식수 경고는 TTM 경고 **뒤에** 붙인다 — 앞에 끼우면 기존 경고의 자리가 밀린다.
+    return ttm, w + share_w, shares, source, (basis.issued if basis else None)
 
 
 def _kr_etf_name(query: str) -> str | None:
@@ -201,10 +215,12 @@ class KRProvider(DataProvider):
         warnings += w
         price = float(prices.iloc[-1])
 
-        ttm, ttm_w, shares, shares_source = got["ttm"].unwrap()
+        ttm, ttm_w, shares, shares_source, shares_issued = got["ttm"].unwrap()
         if not shares:
             raise ValueError(f"{meta['name']}({code}) 상장주식수를 확인하지 못했습니다.")
-        # 내부 일관성을 위해 시총 = 공식 주식수 × 최근 종가 (공식 시총은 참고치로 보관)
+        # 내부 일관성을 위해 시총 = 주당 분모로 쓰는 주식수 × 최근 종가 (공식 시총은 참고치로 보관).
+        # 주식수가 전 클래스 유통주식수이므로(ADR-0057) KRX 공식 시총(보통주 × 종가)과 다르다 —
+        # 우선주를 보통주 가격으로 치고 자기주식은 뺀 값이다. `시총 ÷ 자본 = 주가 ÷ BPS`가 맞는다.
         mcap = shares * price
         warnings += ttm_w
 
@@ -324,7 +340,8 @@ class KRProvider(DataProvider):
         official["데이터출처"] = {
             "주가": "Yahoo Finance 수정종가",
             "주식수": shares_source,
-            "시가총액": "최근 주가 × 상장주식수",
+            "시가총액": ("최근 주가 × 유통주식수(보통주+우선주, 자기주식 제외)"
+                     if shares_issued else "최근 주가 × 상장주식수"),
             "재무제표": fin_source,
             "공식 멀티플": official.get("source") or "재무제표 기반 계산",
             "피어 선정": peer_basis,
@@ -337,6 +354,7 @@ class KRProvider(DataProvider):
             # 회귀용 라벨은 **AI가 손대기 전의 KRX 분류**로 고정한다(ADR-0044).
             sector_official=meta["sector"],
             price=price, market_cap=float(mcap), shares_outstanding=float(shares),
+            shares_issued=shares_issued,
             financials=financials, ttm=ttm, prices=prices, prices_raw=prices_raw,
             index_prices=index_prices, benchmark_name=benchmark,
             peers=peers, official=official, warnings=warnings,

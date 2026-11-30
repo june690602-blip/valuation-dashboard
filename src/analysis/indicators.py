@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ..data.models import CompanyData, currency_mismatch
+from ..data.models import CompanyData, currency_mismatch, issued_ratio, latest_whole
 from .capital_cost import _tax_pair
 
 # 금융업(은행·보험·증권)에서 의미 없는 지표
@@ -159,6 +159,13 @@ def _roic_series(fin: pd.DataFrame, market: str) -> pd.Series:
     return roic.dropna()
 
 
+def whole_series(fin: pd.DataFrame, whole: str, owners: str) -> pd.Series:
+    """연도별 회사 전체 값. 그 해 값이 없으면 주주 몫으로 메운다."""
+    if whole not in fin.columns:
+        return fin[owners]
+    return fin[whole].where(fin[whole].notna(), fin[owners])
+
+
 def compute_indicators(d: CompanyData) -> Indicators:
     ind = Indicators()
     fin, mcap, price = d.financials, d.market_cap, d.price
@@ -169,6 +176,10 @@ def compute_indicators(d: CompanyData) -> Indicators:
     fcf = d.latest("fcf")
     ocf = d.latest("ocf")
     ni = d.latest("net_income")
+    # 주주 몫(`ni`·`equity`)은 주가·주당 값·ROE와 짝짓고, 회사 전체 값은 자산·매출·부채·
+    # 현금흐름과 짝짓는다(ADR-0057). 분자와 분모가 같은 쪽을 봐야 한다.
+    ni_whole = latest_whole(d, "net_income_total", "net_income")
+    equity_whole = _pos(latest_whole(d, "equity_total", "total_equity"))
     oi = d.latest("operating_income")
     # 차입금·현금은 '없음(0)'과 '못 받음(None)'을 가른다. `or 0.0`으로 뭉개면 차입금 결측이
     # EV를 줄여 EV/EBITDA가 싸 보이고 순차입금이 음수(=순현금)로 찍힌다 — 한국은 차입금을
@@ -177,10 +188,15 @@ def compute_indicators(d: CompanyData) -> Indicators:
     cash = d.latest("cash")
     net_debt = debt - cash if debt is not None and cash is not None else None
     # ── ① 밸류에이션 ──────────────────────────────────────────────
-    per = _safe_div(price, eps)
+    # PER은 피어·네이버 PER과 나란히 놓인다 — 그쪽 EPS는 `지배순이익 ÷ 발행주식수`다
+    # (ADR-0057). 유통주식수로 나눈 우리 EPS로 나누면 자기주식이 많은 회사일수록 PER이
+    # 남들보다 낮게 찍힌다. 판정의 회귀 PER 자리와 같은 환산을 쓴다.
+    per = _safe_div(price, eps * issued_ratio(d) if eps else None)
     pbr = _safe_div(mcap, equity)
     psr = _safe_div(mcap, revenue)
-    ev = mcap + net_debt if net_debt is not None and mcap is not None else None
+    # EV는 회사 전체에 대한 청구권의 합이다 — 비지배지분도 들어간다(야후 EV와 같은 정의).
+    minority = max(equity_whole - equity, 0.0) if equity_whole and equity else 0.0
+    ev = mcap + net_debt + minority if net_debt is not None and mcap is not None else None
     ev_ebitda = _safe_div(ev, ebitda) if ebitda else None
     p_fcf = _safe_div(mcap, _pos(fcf))
     div_yield = d.official.get("DIV")
@@ -202,10 +218,10 @@ def compute_indicators(d: CompanyData) -> Indicators:
 
     ind.profitability = {
         "roe": _safe_div(ni, avg_equity),
-        "roa": _safe_div(ni, avg_assets),
+        "roa": _safe_div(ni_whole, avg_assets),
         "gross_margin": _safe_div(gp, revenue),
         "op_margin": _safe_div(oi, revenue),
-        "net_margin": _safe_div(ni, revenue),
+        "net_margin": _safe_div(ni_whole, revenue),
     }
 
     # ── ③ 성장성 ──────────────────────────────────────────────────
@@ -221,7 +237,7 @@ def compute_indicators(d: CompanyData) -> Indicators:
     ca, cl = d.latest("current_assets"), d.latest("current_liabilities")
     int_exp = _pos(d.latest("interest_expense"))
     ind.stability = {
-        "debt_ratio": _safe_div(liabilities, equity),          # 한국식 부채비율(부채총계/자본총계)
+        "debt_ratio": _safe_div(liabilities, equity_whole),    # 한국식 부채비율(부채총계/자본총계)
         "current_ratio": _safe_div(ca, cl),
         "interest_coverage": _safe_div(oi, int_exp) if int_exp else None,
         "net_debt_ebitda": _safe_div(net_debt, ebitda) if ebitda else None,
@@ -231,7 +247,7 @@ def compute_indicators(d: CompanyData) -> Indicators:
     ind.cashflow = {
         "ocf": ocf, "fcf": fcf,
         "fcf_yield": _safe_div(fcf, mcap),
-        "ocf_ni": _safe_div(ocf, _pos(ni)),
+        "ocf_ni": _safe_div(ocf, _pos(ni_whole)),
     }
 
     # ── 연도별 시계열 (차트용) ─────────────────────────────────────
@@ -239,9 +255,14 @@ def compute_indicators(d: CompanyData) -> Indicators:
     for col in ("revenue", "operating_income", "net_income", "ocf", "fcf",
                 "total_debt", "cash"):
         s[col] = fin[col].dropna()
+    # 차트의 순이익은 **손익계산서의 당기순이익**(회사 전체)이다 — 매출·영업이익과 같은 표의
+    # 맨 아랫줄이고, 바로 옆의 순이익률과 같은 분자여야 부호가 엇갈리지 않는다(ADR-0057).
+    s["net_income"] = whole_series(fin, "net_income_total", "net_income").dropna()
     s["op_margin"] = (fin["operating_income"] / fin["revenue"]).dropna()
-    s["net_margin"] = (fin["net_income"] / fin["revenue"]).dropna()
-    s["debt_ratio"] = (fin["total_liabilities"] / fin["total_equity"]).dropna()
+    s["net_margin"] = (whole_series(fin, "net_income_total", "net_income")
+                       / fin["revenue"]).dropna()
+    s["debt_ratio"] = (fin["total_liabilities"]
+                       / whole_series(fin, "equity_total", "total_equity")).dropna()
     s["current_ratio"] = (fin["current_assets"] / fin["current_liabilities"]).dropna()
     # 연도별 ROE (평균자본 기준)
     eq = fin["total_equity"]

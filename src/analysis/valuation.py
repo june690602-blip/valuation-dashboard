@@ -49,7 +49,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ..data.models import CompanyData, actual_prices, currency_mismatch
+from ..data.models import (CompanyData, actual_prices, currency_mismatch,
+                           issued_ratio, latest_whole)
 from .scoring import comparable_peers, peer_median
 from .warranted import (NEFF_FRAC_LOW, NEFF_FRAC_MID, effective_axes,
                         leg_error)
@@ -440,6 +441,21 @@ class ValuationResult:
     notes: list = field(default_factory=list)
 
 
+# ── 주당 값의 기준 (ADR-0057) ────────────────────────────────────────
+def minority_interest(d: CompanyData) -> float:
+    """비지배지분 = 자본총계 − 지배자본. 그 열이 없으면 0, 음수로 가지 않는다.
+
+    기업가치(EV)는 회사 전체에 대한 청구권의 합이라 비지배지분이 들어 있다(야후 EV도 그렇다 —
+    두산은 EV − (시총 + 순차입금)이 9.4조, 비지배지분이 10.3조다). EV 배수에서 **주주 몫**을
+    구하려면 차입금과 함께 이것도 빼야 한다.
+    """
+    # 두 값은 **같은 날의 것**이어야 한다 — `latest_whole`이 기간을 맞춘다(지표와 같은 함수).
+    whole, owners = latest_whole(d, "equity_total", "total_equity"), d.latest("total_equity")
+    if whole is None or owners is None:
+        return 0.0
+    return max(whole - owners, 0.0)
+
+
 # ── ① 업종 상대가치 ──────────────────────────────────────────────────
 def _rel_fairs(peers, d: CompanyData, eps, bps, ebitda_ps, debt_ps, cash_ps,
                revenue_ps, min_n: int):
@@ -518,12 +534,15 @@ def _relative_value(d: CompanyData, eps, bps, ebitda_ps, debt_ps, cash_ps,
     (시총 1/5~5배)만 쓰고 부족하면 ①을 제외한다(ADR-0011). 예전에는 규모 필터 없는
     전체 피어로 한 번 더 내려갔는데, 그 경로가 측정상 가장 나빴다(rho −0.353).
     """
+    # 시장 PER(회귀든 피어 중앙값이든)을 곱하는 EPS와 회귀에 넣는 ROE는 **그 PER이 만들어진
+    # 정의**(발행주식수 기준)로 맞춘다 — `issued_ratio` 참고. BPS는 유통주식수 그대로다.
+    eps_reg = eps * issued_ratio(d) if eps is not None else None
     if coef:
         roe = None
-        if bps and bps > 0 and eps is not None:
-            roe = eps / bps
+        if bps and bps > 0 and eps_reg is not None:
+            roe = eps_reg / bps
         fairs, used, parts = _warranted_fairs(
-            coef, d.market_cap, regression_sector(d), roe, eps, bps, ebitda_ps,
+            coef, d.market_cap, regression_sector(d), roe, eps_reg, bps, ebitda_ps,
             debt_ps, cash_ps, revenue_ps,
             is_loss=not (eps and eps > 0), is_financial=d.is_financial)
         if fairs:
@@ -534,7 +553,7 @@ def _relative_value(d: CompanyData, eps, bps, ebitda_ps, debt_ps, cash_ps,
                      "basis": "regression", "parts": parts})
 
     sized = comparable_peers(d.peers, d.market_cap)
-    fairs, used = _rel_fairs(sized, d, eps, bps, ebitda_ps, debt_ps, cash_ps,
+    fairs, used = _rel_fairs(sized, d, eps_reg, bps, ebitda_ps, debt_ps, cash_ps,
                              revenue_ps, min_n=2)
     if not fairs:
         return None, {}
@@ -596,8 +615,12 @@ def _normalized_earnings(fin) -> tuple[float | None, int]:
     return float(win.mean()), int(len(win))
 
 
-def _normalized_value(fin, shares, equity, mcap, sector, coef) -> tuple:
+def _normalized_value(fin, shares, equity, mcap, sector, coef,
+                      issued_ratio: float = 1.0) -> tuple:
     """(FairValue | None, 메타) — 정상 이익 × 회귀 적정 PER (ADR-0015).
+
+    `issued_ratio`(φ = 유통수 ÷ 발행수): 이 축도 회귀 PER을 곱하므로 EPS와 회귀에 넣는
+    ROE를 발행주식수 기준으로 맞춘다(ADR-0057 · `issued_ratio()` 참고). 1이면 종전과 같다.
 
     ①②③이 셋 다 `배수 × 현재 회계값` 구조라 현재 EPS·BPS를 공통 입력으로 쓰고 서로
     상관 0.74~0.84다. 이 축은 그 구조 밖에 있다 — 정규화 항 `log(정상이익/현재이익)`이
@@ -623,7 +646,7 @@ def _normalized_value(fin, shares, equity, mcap, sector, coef) -> tuple:
     if not shares or shares <= 0 or not equity or equity <= 0:
         return None, {**blank, "years": years, "reason": "주식수 또는 자기자본 없음"}
 
-    wm = warranted_multiple((coef or {}).get("per"), mcap, sector, ni / equity)
+    wm = warranted_multiple((coef or {}).get("per"), mcap, sector, ni / equity * issued_ratio)
     per = wm["multiple"]
     if per is None and wm["too_small"]:
         # 계수는 있는데 규모가 학습 범위를 크게 벗어나 외삽을 거부한 경우다. '계수 없음'이라
@@ -634,7 +657,8 @@ def _normalized_value(fin, shares, equity, mcap, sector, coef) -> tuple:
     if per is None:
         return None, {**blank, "years": years, "reason": "적정 배수 계수 없음"}
 
-    eps = ni / shares
+    per_share = issued_ratio / shares          # 발행주식수 한 주의 몫 (φ ÷ 유통수 = 1 ÷ 발행수)
+    eps = ni * per_share
     mid = per * eps
     # math이 아니라 np를 쓴다 — 이 모듈은 math을 import하지 않는다(numpy·pandas만).
     if not np.isfinite(mid) or mid <= 0:
@@ -646,8 +670,8 @@ def _normalized_value(fin, shares, equity, mcap, sector, coef) -> tuple:
     win = pd.to_numeric(fin["net_income"], errors="coerce").iloc[-NORMALIZE_WINDOW:]
     win = win[np.isfinite(win)]
     q25, q75 = float(win.quantile(0.25)), float(win.quantile(0.75))
-    lo = per * q25 / shares if q25 > 0 else mid
-    hi = per * q75 / shares if q75 > 0 else mid
+    lo = per * q25 * per_share if q25 > 0 else mid
+    hi = per * q75 * per_share if q75 > 0 else mid
     lo, hi = min(lo, mid), max(hi, mid)
 
     cur = float(win.iloc[-1]) if len(win) else None
@@ -1133,7 +1157,9 @@ def compute_valuation(d: CompanyData, ind, r_equity: float,
     bps = equity / shares if equity else None
     ebitda = d.latest("ebitda")
     ebitda_ps = ebitda / shares if ebitda else None
-    debt_ps = (d.latest("total_debt") or 0) / shares
+    # EV 다리에서 주주 몫을 구할 때 빼는 것 — 차입금 **그리고 비지배지분**(ADR-0057).
+    # 우선주는 따로 빼지 않는다: 주식수가 전 클래스라 우선주주는 분모에 이미 들어 있다.
+    debt_ps = ((d.latest("total_debt") or 0) + minority_interest(d)) / shares
     cash_ps = (d.latest("cash") or 0) / shares
 
     # ① 상대가치
@@ -1254,7 +1280,8 @@ def compute_valuation(d: CompanyData, ind, r_equity: float,
         res.skipped.append(("정규화 이익", ccy_reason))
     else:
         fv5, nm = _normalized_value(d.financials, shares, equity, d.market_cap,
-                                    regression_sector(d), warranted_coef)
+                                    regression_sector(d), warranted_coef,
+                                    issued_ratio=issued_ratio(d))
         res.normalized_eps = nm["eps"]
         res.normalized_years = nm["years"] or None
         res.normalized_ratio = nm["ratio"]
@@ -1292,7 +1319,11 @@ def compute_valuation(d: CompanyData, ind, r_equity: float,
             # 컨센서스 선행 EPS는 주가 통화, 재무의 TTM EPS는 본국 통화라 통화가 섞이면
             # 둘의 비율이 환율배만큼 틀어진다(실측: TSM -95%로 표시됐다). 아예 내지 않는다.
             if eps and eps > 0 and not mismatch:
-                res.forward_growth = cons.forward_eps / eps - 1
+                # 같은 것끼리 견준다 — 네이버(FnGuide)의 EPS는 발행주식수 기준이고 우리 EPS는
+                # 유통주식수 기준이라, 그대로 나누면 이익이 그대로여도 자기주식 비중만큼
+                # '역성장'으로 찍힌다. (선행 EPS도 실적 EPS와 같은 주식수 기준이라는 것은
+                # 실적 쪽 934곳 대조에서 미룬 가정이다 — 선행치 자체는 대조하지 못했다.)
+                res.forward_growth = cons.forward_eps / (eps * issued_ratio(d)) - 1
                 res.notes.append(ValuationNote(
                     "info",
                     f"④ 선행 이익 방법은 컨센서스 12개월 EPS(현 TTM 대비 "
