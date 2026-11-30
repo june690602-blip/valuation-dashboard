@@ -63,6 +63,41 @@ class MarksComeFromWeightsTests(unittest.TestCase):
         self.assertNotIn("①②③ 가중평균", body,
                          "프롬프트가 방법 번호를 손으로 적었다 — marks_of(val.weights)를 쓸 것")
 
+    def test_prompt_and_commentary_literals_carry_no_marks(self):
+        """번호는 **어떤 모양으로도** 문자열 리터럴에 손으로 적지 않는다.
+
+        위 테스트는 `"①②③ 가중평균"`이라는 **한 문구**만 찾았다. 그래서 몇 줄 아래의
+        `"단, 판정에는 ①②③만 쓴다"`가 그대로 살아남았다 — 같은 실패를 문구만 바꿔 반복한
+        것이다. 문구 목록으로 막으면 다음 변형이 또 빠져나간다.
+
+        그래서 문구가 아니라 **글자**를 본다. 화면·프롬프트로 나가는 문장을 만드는 두 파일의
+        문자열 리터럴(독스트링 제외 · f-string 조각 포함)에 ①~⑤가 하나라도 있으면 실패한다.
+        번호가 필요하면 `marks_of(val.weights)` · `METHOD_MARKS[...]`로 만든다.
+
+        Red-Green: ai_analysis.py에 `"단, 판정에는 ①②③만 쓴다"`를 되돌리면 깨진다.
+        """
+        import ast
+        import re
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1] / "src" / "analysis"
+        marks = re.compile("[①②③④⑤]")
+        for name in ("ai_analysis.py", "commentary.py"):
+            tree = ast.parse((root / name).read_text(encoding="utf-8"))
+            docstrings = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef,
+                                     ast.AsyncFunctionDef)):
+                    body = getattr(node, "body", [])
+                    if (body and isinstance(body[0], ast.Expr)
+                            and isinstance(body[0].value, ast.Constant)):
+                        docstrings.add(id(body[0].value))
+            hits = [(name, n.lineno, n.value[:40]) for n in ast.walk(tree)
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                    and id(n) not in docstrings and marks.search(n.value)]
+            self.assertEqual(hits, [], "방법 번호가 리터럴에 손으로 적혔다 — "
+                                       "marks_of(val.weights)·METHOD_MARKS를 쓸 것")
+
     def test_every_method_in_the_table_has_a_mark(self):
         # 방법이 늘어나면 표에도 번호가 있어야 한다 — 없으면 marks_of가 조용히 빠뜨린다.
         self.assertEqual(set(METHOD_MARKS.values()), set("①②③④⑤"))

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from ..data.models import CompanyData, currency_mismatch
+from .capital_cost import _tax_pair
 
 # 금융업(은행·보험·증권)에서 의미 없는 지표
 FINANCIAL_MASK = ["psr", "ev_ebitda", "p_fcf", "debt_ratio", "current_ratio",
@@ -53,16 +54,42 @@ def _pos(v):
     return v if v is not None and v > 0 else None
 
 
+def _fiscal_year(label) -> int | None:
+    """인덱스 라벨 → 회계연도 정수. 정수·Timestamp·'2023' 같은 문자열을 받는다. 못 읽으면 None."""
+    if isinstance(label, (int, np.integer)) and not isinstance(label, bool):
+        return int(label)
+    if isinstance(label, (pd.Timestamp, np.datetime64)):
+        return int(pd.Timestamp(label).year)
+    if isinstance(label, str) and label.strip().isdigit():
+        return int(label.strip())
+    return None
+
+
 def _growth_rate(s: pd.Series, years: int = 3):
-    """연평균 성장률(CAGR). 시작값이 0 이하이면 None."""
+    """`years`년 연평균 성장률(CAGR). 정확히 `years`년 전 값이 없으면 None.
+
+    기간은 '남은 행 개수'가 아니라 **끝 연도 − 시작 연도**다. 결측 연도를 dropna로 지운 뒤
+    행 개수로 n을 세면 2019→2023(4년)을 3년으로 나눠 성장률이 부풀려진다(10% → 13.6%).
+    화면이 '3년 CAGR'이라고 찍으므로 다른 기간으로 조용히 대체하지 않는다 — 이력이 짧거나
+    3년 전 해가 비었으면 N/A가 맞다. 시작·끝 값이 0 이하이면(적자→흑자 전환 등) None.
+    """
     s = s.dropna()
     if len(s) < 2:
         return None
-    n = min(years, len(s) - 1)
-    start, end = s.iloc[-1 - n], s.iloc[-1]
+    by_year = {}
+    for label, v in s.items():
+        y = _fiscal_year(label)
+        if y is None:
+            return None
+        by_year[y] = float(v)
+    end_year = max(by_year)
+    start_year = end_year - years
+    if start_year not in by_year:
+        return None
+    start, end = by_year[start_year], by_year[end_year]
     if start <= 0 or end <= 0:
         return None
-    return (end / start) ** (1 / n) - 1
+    return (end / start) ** (1 / years) - 1
 
 
 def _yoy(s: pd.Series):
@@ -95,6 +122,43 @@ def _average_balance(d: CompanyData, col: str) -> float | None:
     return float(np.mean([current, previous])) if previous is not None else current
 
 
+# 세율을 못 잴 때의 법정세율 근사와 유효세율의 유효범위·클립 — capital_cost.py의
+# compute_capital_cost·_effective_tax_rate와 같은 값이다(그쪽이 상수로 내보내지 않아 옮겨 적는다.
+# 한쪽을 바꾸면 다른 쪽도 바꿀 것).
+_DEFAULT_TAX = {"KR": 0.24}
+_DEFAULT_TAX_OTHER = 0.21
+_TAX_VALID = (0.03, 0.45)
+_TAX_CLIP = (0.05, 0.40)
+
+
+def _year_tax_rate(tax, pretax, default: float) -> float:
+    """한 해의 NOPAT용 세율. 세전이익이 양수인 해만 실효세율, 나머지는 법정세율 근사.
+
+    적자 해는 법인세도 환입(음수)이라 음수÷음수가 그럴듯한 세율을 만든다 —
+    capital_cost._tax_pair가 이미 버리는 값이고 같은 함수를 그대로 쓴다.
+    """
+    rate = _tax_pair(tax, pretax)
+    if rate is None or not (_TAX_VALID[0] <= rate <= _TAX_VALID[1]):
+        return default
+    return float(np.clip(rate, *_TAX_CLIP))
+
+
+def _roic_series(fin: pd.DataFrame, market: str) -> pd.Series:
+    """연도별 ROIC = 영업이익 × (1 − 세율) / (자본 + 차입 − 현금).
+
+    투하자본이 0 이하인 해는 비운다 — capital_cost.roic의 `invested > 0`과 같은 규칙이다
+    (순현금 기업에서 자본 100·현금 120이면 −39%가 찍혔다). 차입금·현금을 못 받은 해도
+    0으로 메우지 않고 비운다 — 차입 결측을 0으로 보면 투하자본이 줄어 ROIC가 부풀려진다.
+    """
+    default = _DEFAULT_TAX.get(market, _DEFAULT_TAX_OTHER)
+    rates = pd.Series([_year_tax_rate(t, p, default)
+                       for t, p in zip(fin["tax_expense"], fin["pretax_income"])],
+                      index=fin.index, dtype=float)
+    invested = fin["total_equity"] + fin["total_debt"] - fin["cash"]
+    roic = fin["operating_income"] * (1 - rates) / invested.where(invested > 0)
+    return roic.dropna()
+
+
 def compute_indicators(d: CompanyData) -> Indicators:
     ind = Indicators()
     fin, mcap, price = d.financials, d.market_cap, d.price
@@ -106,13 +170,17 @@ def compute_indicators(d: CompanyData) -> Indicators:
     ocf = d.latest("ocf")
     ni = d.latest("net_income")
     oi = d.latest("operating_income")
-    debt = d.latest("total_debt") or 0.0
-    cash = d.latest("cash") or 0.0
+    # 차입금·현금은 '없음(0)'과 '못 받음(None)'을 가른다. `or 0.0`으로 뭉개면 차입금 결측이
+    # EV를 줄여 EV/EBITDA가 싸 보이고 순차입금이 음수(=순현금)로 찍힌다 — 한국은 차입금을
+    # 야후 보충에 기대 결측이 드물지 않다. 실제 0은 0으로 계산한다.
+    debt = d.latest("total_debt")
+    cash = d.latest("cash")
+    net_debt = debt - cash if debt is not None and cash is not None else None
     # ── ① 밸류에이션 ──────────────────────────────────────────────
     per = _safe_div(price, eps)
     pbr = _safe_div(mcap, equity)
     psr = _safe_div(mcap, revenue)
-    ev = mcap + debt - cash
+    ev = mcap + net_debt if net_debt is not None and mcap is not None else None
     ev_ebitda = _safe_div(ev, ebitda) if ebitda else None
     p_fcf = _safe_div(mcap, _pos(fcf))
     div_yield = d.official.get("DIV")
@@ -156,7 +224,7 @@ def compute_indicators(d: CompanyData) -> Indicators:
         "debt_ratio": _safe_div(liabilities, equity),          # 한국식 부채비율(부채총계/자본총계)
         "current_ratio": _safe_div(ca, cl),
         "interest_coverage": _safe_div(oi, int_exp) if int_exp else None,
-        "net_debt_ebitda": _safe_div(debt - cash, ebitda) if ebitda else None,
+        "net_debt_ebitda": _safe_div(net_debt, ebitda) if ebitda else None,
     }
 
     # ── ⑤ 현금흐름·이익의 질 ──────────────────────────────────────
@@ -179,11 +247,10 @@ def compute_indicators(d: CompanyData) -> Indicators:
     eq = fin["total_equity"]
     avg_eq = (eq + eq.shift(1)) / 2
     avg_eq = avg_eq.fillna(eq)
-    s["roe"] = (fin["net_income"] / avg_eq).dropna()
-    # 연도별 ROIC = NOPAT / 투하자본
-    tax_rate = (fin["tax_expense"] / fin["pretax_income"]).clip(0.0, 0.4)
-    invested = fin["total_equity"] + fin["total_debt"].fillna(0) - fin["cash"].fillna(0)
-    s["roic"] = (fin["operating_income"] * (1 - tax_rate.fillna(0.22)) / invested).dropna()
+    # 평균자본이 0 이하면 적자 ÷ 음수 자본이 '양수 ROE'로 찍힌다 → 그 해는 비운다(TTM과 같은 방어).
+    s["roe"] = (fin["net_income"] / avg_eq.where(avg_eq > 0)).dropna()
+    # 연도별 ROIC = NOPAT / 투하자본 — 같은 화면의 capital_cost.roic과 같은 규칙을 쓴다.
+    s["roic"] = _roic_series(fin, d.market)
     ind.series = s
 
     # ── 금융업 마스킹 ─────────────────────────────────────────────

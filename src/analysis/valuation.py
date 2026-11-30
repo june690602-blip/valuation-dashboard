@@ -245,8 +245,10 @@ def confidence_grade(dispersion: float | None, n_methods: int,
 def psr_error_phrase(leg_err: dict | None) -> str:
     """PSR 오차 폭을 말하는 구절 — **잰 값이 없으면 숫자를 대지 않는다** (ADR-0017·0022).
 
-    예전에는 `"±150% 수준"`이 문장에 하드코딩돼 있었다. 그 값은 **한국** PSR MAE
-    0.921에서 나온 것인데 문구에 시장 구분이 없어 **미국 종목 화면에도 한국 숫자가
+    예전에는 `"±150% 수준"`이 문장에 하드코딩돼 있었다. 그 값은 **한국** PSR MAE를
+    ADR-0017이 처음 잰 0.921(±151%)에서 나온 것이다 — 지금 상수 `LEG_MAE["KR"]["psr"]`는
+    ADR-0022·0040 재측정으로 **0.897**(±145%)이니, 숫자가 필요하면 상수를 읽고 이 글을
+    옮겨 적지 말 것. 문구에 시장 구분이 없어 **미국 종목 화면에도 한국 숫자가
     떴다.** 미국 PSR은 0.656(±93%)이라 다른 값이고, 바로 옆 ADR-0017이 *"한국 값을
     대신 쓰는 것은 지어내는 것"*이라며 금지한 그 행위다 — 실화면(WBD)에서 "측정된 적이
     없습니다"와 "±150% 수준"이 몇 줄 간격으로 나란히 섰다.
@@ -609,7 +611,7 @@ def _normalized_value(fin, shares, equity, mcap, sector, coef) -> tuple:
     **계수가 없으면 폴백하지 않는다.** 이 축의 정체가 '회귀 배수 × 정규화 이익'이라
     배수를 바꾸면 다른 방법이 된다. 값을 지어내느니 축을 뺀다(ADR-0011).
     """
-    from .warranted import warranted_multiple
+    from .warranted import EXTRAPOLATION_LIMIT, warranted_multiple
 
     blank = {"eps": None, "years": 0, "ratio": None, "per": None, "reason": ""}
     ni, years = _normalized_earnings(fin)
@@ -621,7 +623,14 @@ def _normalized_value(fin, shares, equity, mcap, sector, coef) -> tuple:
     if not shares or shares <= 0 or not equity or equity <= 0:
         return None, {**blank, "years": years, "reason": "주식수 또는 자기자본 없음"}
 
-    per = warranted_multiple((coef or {}).get("per"), mcap, sector, ni / equity)["multiple"]
+    wm = warranted_multiple((coef or {}).get("per"), mcap, sector, ni / equity)
+    per = wm["multiple"]
+    if per is None and wm["too_small"]:
+        # 계수는 있는데 규모가 학습 범위를 크게 벗어나 외삽을 거부한 경우다. '계수 없음'이라
+        # 하면 원인이 틀린다 — ①의 계수 분해 화면이 같은 경우를 '학습 표본의 하한'으로 부른다.
+        return None, {**blank, "years": years,
+                      "reason": f"시총이 학습 표본 하한의 1/{EXTRAPOLATION_LIMIT:g}보다 작아 "
+                                "적정 배수를 외삽하지 않음"}
     if per is None:
         return None, {**blank, "years": years, "reason": "적정 배수 계수 없음"}
 
@@ -1221,10 +1230,23 @@ def compute_valuation(d: CompanyData, ind, r_equity: float,
         res.rim_roe, res.rim_r, res.rim_fair_pbr = roe_used, r_equity, fair_pbr
         if rim:
             res.estimates.append(rim)
-        else:
+        elif roe_used is None or bps is None:
+            # `_rim`은 결측과 적자를 같은 None으로 돌려준다. 사유는 둘을 가른다 —
+            # 결측을 '적자'라고 말하면 흑자 회사를 적자라고 부르는 오독이 된다.
+            res.skipped.append(("수익가치(RIM)", "ROE·장부가를 구하지 못함"))
+            res.notes.append(ValuationNote(
+                    "info", "ROE나 주당 장부가를 데이터에서 구하지 못해 RIM 평가를 제외합니다."))
+        elif bps <= 0:
+            res.skipped.append(("수익가치(RIM)", "장부가 0 이하(자본잠식)"))
+            res.notes.append(ValuationNote(
+                    "info", "주당 장부가가 0 이하(자본잠식)라 RIM 평가를 제외합니다."))
+        elif roe_used <= 0:
+            # 이 문구('ROE ≤ 0')는 `scripts/check_dcf_viability.py`의 GATES가 분류에 쓴다.
             res.skipped.append(("수익가치(RIM)", "ROE ≤ 0 (적자)"))
             res.notes.append(ValuationNote(
                     "info", "ROE가 0 이하라 RIM 평가를 제외합니다(적자 기업)."))
+        else:
+            res.skipped.append(("수익가치(RIM)", "요구수익률이 0 이하라 계산 불가"))
 
     # ⑤ 정규화 이익 — 최근 몇 해 평균 이익에 회귀 적정 PER을 곱한다(ADR-0015).
     # 통화 불일치면 ①②③과 같은 이유로 성립하지 않는다(주가 ÷ 재무값 비교다).

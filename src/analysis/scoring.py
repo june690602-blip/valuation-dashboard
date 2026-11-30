@@ -135,6 +135,9 @@ def _percentile_score(target: float, peer_values: pd.Series, higher_better: bool
     v = peer_values.dropna()
     better = (target > v) if higher_better else (target < v)
     ties = np.isclose(v, target)
+    # 비김으로 센 것은 이김에서 뺀다 — 안 그러면 10.00001이 10을 '이기고 비기기도' 해서
+    # 부동소수 잡음만으로 점수가 뛴다(16.7 → 50점, 낮을수록 좋은 지표는 100점을 넘었다).
+    better = better & ~ties
     return float((better.sum() + 0.5 * ties.sum()) / len(v) * 100)
 
 

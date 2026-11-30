@@ -367,7 +367,7 @@ a:hover { color: var(--ink); text-decoration: underline; text-decoration-thickne
 }
 .badge-info { color: var(--dv-navy); border-color: color-mix(in srgb, var(--dv-navy) 35%, var(--line)); }
 
-/* 적정가 두 값 — 판정(①②③)과 컨센서스 반영값(④ 포함)을 나란히 놓는 자리(ADR-0006).
+/* 적정가 두 값 — 판정(①③⑤ · ADR-0035)과 컨센서스 반영값(④ 포함)을 나란히 놓는 자리(ADR-0006).
    병기 블록은 '판정'이 아니라 '읽는 법'이라 글자는 무채 잉크로만 쓰고(R4), 색은 왼쪽
    룰에만 남긴다. 네이비는 이 저장소에서 '기계가 관찰한 것'의 색이다. */
 .cons-callout {

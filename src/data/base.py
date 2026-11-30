@@ -181,8 +181,47 @@ def extract_financials(tk: yf.Ticker) -> tuple[pd.DataFrame, list[str]]:
     return fin, warnings
 
 
+# TTM 창의 분기 간격 허용 범위(일). 분기말은 89~92일 간격인데, 회계연도가 52/53주인
+# 회사는 분기말이 요일에 맞춰 며칠씩 흔들린다(애플 등). 그 흔들림은 받고, 한 분기가
+# 통째로 빠진 간격(약 180일)은 거른다.
+TTM_QUARTER_GAP_DAYS = (75, 105)
+
+# 경고 문구용 표시명 — 사용자가 읽는 문장이라 컬럼명 대신 한국어로 적는다.
+_FLOW_LABELS = {
+    "revenue": "매출", "gross_profit": "매출총이익", "operating_income": "영업이익",
+    "net_income": "순이익", "ebitda": "EBITDA", "pretax_income": "세전이익",
+    "tax_expense": "법인세", "interest_expense": "이자비용", "eps": "EPS",
+    "ocf": "영업현금흐름", "capex": "설비투자", "fcf": "잉여현금흐름", "da": "감가상각비",
+    "dividends_paid": "배당금", "buyback": "자사주 매입",
+}
+
+
+def _ttm_window(qinc: pd.DataFrame) -> tuple[list, bool]:
+    """(손익표의 최신 4개 분기 날짜, 연속인가).
+
+    **창을 항목마다가 아니라 표 하나로 고정한다.** 예전에는 항목별로 `dropna()` 뒤 마지막
+    4개를 합해서, 최신 분기에 순이익만 비면 매출은 Q3'25~Q2'26, 순이익은 Q2'25~Q1'26을
+    합했다 — 경고 없이 서로 다른 12개월이 한 표에 섞였다. 중간 분기가 비어도 12개월보다
+    긴 구간이 합쳐졌다.
+
+    값이 하나도 없는 칸(야후가 가끔 붙이는 빈 열)은 날짜로 치지 않는다.
+    """
+    cols = sorted(c for c in qinc.columns if qinc[c].notna().any())
+    window = cols[-4:]
+    if len(window) < 4:
+        return window, False
+    lo, hi = TTM_QUARTER_GAP_DAYS
+    gaps = [(pd.Timestamp(b) - pd.Timestamp(a)).days for a, b in zip(window, window[1:])]
+    return window, all(lo <= g <= hi for g in gaps)
+
+
 def extract_ttm(tk: yf.Ticker, shares: float | None) -> tuple[pd.Series | None, list[str]]:
-    """TTM: 손익·현금흐름은 최근 4개 분기 합, 재무상태는 최근 분기 값."""
+    """TTM: 손익·현금흐름은 **공통 창**(손익표의 최신 4개 연속 분기) 합, 재무상태는 최근 분기 값.
+
+    항목이 그 4칸을 다 채우지 못하면 그 항목은 TTM에서 빠지고 `CompanyData.latest()`가
+    최근 연간 값으로 내려간다("TTM 우선, 없으면 최근 연간 값"). 순이익이 빠지면 TTM 전체를
+    포기한다(아래 끝 — 순이익 없는 TTM은 주당 값의 분자가 없다).
+    """
     warnings: list[str] = []
     try:
         qinc, qbs, qcf = tk.quarterly_income_stmt, tk.quarterly_balance_sheet, tk.quarterly_cashflow
@@ -191,18 +230,30 @@ def extract_ttm(tk: yf.Ticker, shares: float | None) -> tuple[pd.Series | None, 
     if qinc is None or qinc.empty:
         return None, ["분기 재무제표가 없어 최근 연간 값으로 대체합니다."]
 
+    window, contiguous = _ttm_window(qinc)
     ttm = pd.Series(dtype=float)
-    for col in _FLOW_COLS:
+    partial: list[str] = []
+    if not contiguous:
+        warnings.append("최근 4개 분기가 연속하지 않아(빠진 분기가 있어) TTM 합산을 하지 않고 "
+                        "최근 연간 값을 사용합니다.")
+    for col in _FLOW_COLS if contiguous else []:
         src = qinc if col in ("revenue", "gross_profit", "operating_income", "net_income",
                               "ebitda", "pretax_income", "tax_expense",
                               "interest_expense", "eps") else qcf
         s = _pick(src, _ITEM_CANDIDATES.get(col, []))
         if s is None:
             continue
-        s = s.sort_index().dropna()
-        if len(s) >= 4:
-            ttm[col] = float(s.iloc[-4:].sum())
-        # 분기 4개 미만이면 합산 왜곡 → 해당 항목은 연간 값 폴백에 맡김
+        inside = s.reindex(window)
+        if inside.notna().all():
+            ttm[col] = float(inside.sum())
+        elif not (col == "eps" and shares) and col not in ("dividends_paid", "buyback"):
+            # 원래 있는 항목인데 창 4칸 중 일부가 비었다 — 다른 기간으로 메우지 않고 빼고, 빠졌다고
+            # 말한다. EPS는 주식수가 있으면 순이익/주식수로 다시 정하고, 배당·자사주는 분기 칸이
+            # 비는 것이 정상이라(한국은 배당이 연 1~2회다) 알리지 않고 조용히 연간 값을 쓴다.
+            partial.append(_FLOW_LABELS.get(col, col))
+    if partial:
+        warnings.append(f"최근 4개 분기 중 비어 있는 분기가 있어 {'·'.join(partial)}은(는) "
+                        "TTM 대신 최근 연간 값을 사용합니다.")
     for col in _STOCK_COLS:
         s = _pick(qbs, _ITEM_CANDIDATES.get(col, []))
         if s is not None:
@@ -238,8 +289,48 @@ def extract_ttm(tk: yf.Ticker, shares: float | None) -> tuple[pd.Series | None, 
         ttm["eps"] = ttm["net_income"] / shares
 
     if "net_income" not in ttm.index:
-        return None, ["분기 손익 데이터가 부족해 TTM 대신 최근 연간 값을 사용합니다."]
+        return None, warnings + ["분기 손익 데이터가 부족해 TTM 대신 최근 연간 값을 사용합니다."]
     return ttm, warnings
+
+
+# 재무상태표에서 주식수를 읽을 때의 행 후보. 둘 다 **회사 전체 보통주(전 클래스 합)**다 —
+# 실측(2026-11-30, GOOGL 분기): Ordinary Shares Number 12.294e9 = info의
+# impliedSharesOutstanding 12.294e9(조회 클래스만 센 sharesOutstanding은 5.888e9).
+# 그래서 `fetch_info_metrics`의 주식수 정의와 맞는다. 자사주는 빠진 수다.
+_STATEMENT_SHARE_ROWS = ["Ordinary Shares Number", "Share Issued"]
+
+
+def shares_from_balance_sheet(bs: pd.DataFrame | None) -> float | None:
+    """재무상태표의 가장 최근 보통주 수(전 클래스 합). 없으면 None."""
+    s = _pick(bs, _STATEMENT_SHARE_ROWS)
+    if s is None:
+        return None
+    s = s.sort_index().dropna()
+    s = s[s > 0]
+    return float(s.iloc[-1]) if len(s) else None
+
+
+def extract_ttm_and_shares(tk: yf.Ticker, shares: float | None
+                           ) -> tuple[pd.Series | None, list[str], float | None, bool]:
+    """(TTM, 경고, 주식수, 재무상태표에서 왔나) — 주식수 확인과 TTM을 한 태스크로 묶는다.
+
+    `extract_ttm`이 주식수를 인자로 받는데, info가 막혔을 때 쓸 주식수는 **TTM이 어차피
+    받는 분기 재무상태표**에 있다. 그래서 주식수를 바깥에서 기다리지 않고 이 태스크 안에서
+    정한다(KR의 `_shares_and_ttm`과 같은 모양).
+
+    **주식수가 이미 있으면 그대로 넘긴다** — 정상 경로의 동작과 호출 수가 바뀌지 않는다.
+    없을 때만 `tk.quarterly_balance_sheet`를 읽는데, `extract_ttm`이 같은 Ticker로 같은
+    표를 받으므로 yfinance 객체 캐시에서 나와 네트워크가 늘지 않는다.
+    """
+    if shares:
+        ttm, w = extract_ttm(tk, shares)
+        return ttm, w, float(shares), False
+    try:
+        found = shares_from_balance_sheet(tk.quarterly_balance_sheet)
+    except Exception:
+        found = None
+    ttm, w = extract_ttm(tk, found)
+    return ttm, w, found, found is not None
 
 
 # 시세 캐시 수명. 마지막 행은 장중이면 **아직 안 끝난 봉**이라 '종가'가 아니다.
@@ -369,6 +460,85 @@ def _norm_div_yield(v):
     return v / 100.0 if v > 0.25 else v
 
 
+def _pos(v, allow_zero: bool = False) -> float | None:
+    """양의(allow_zero면 0 이상) 유한 실수면 float, 아니면 None — info 값은 None·NaN이 섞여 온다."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if np.isfinite(f) and (f > 0 or (allow_zero and f == 0)) else None
+
+
+def _info_price(info: dict) -> float | None:
+    g = info.get
+    return _pos(g("currentPrice")) or _pos(g("regularMarketPrice")) or _pos(g("previousClose"))
+
+
+def _info_div_yield(info: dict) -> float | None:
+    """종목 info → 배당수익률(소수). **값의 크기로 단위를 추측하지 않는다.**
+
+    예전 규칙(`_norm_div_yield`: 0.25 넘으면 퍼센트)은 설치된 yfinance 1.5.1이
+    `dividendYield`를 **늘 퍼센트로** 준다는 사실과 어긋나, 0.25% 이하 종목을 20~25%로
+    읽었다(캐시 2,111개 중 147개가 8% 초과 — GE Vernova 0.20 → 20%).
+
+    우선순위 — 실측(2026-11-30)으로 정했다:
+    1. `dividendRate / 현재가` — 둘 다 주가 통화라 단위가 확실하다.
+       GOOGL 0.88/274.96 = 0.32% · TSM(ADR) 3.77/353.34 = 1.07% — 둘 다 야후 표시와 같다.
+    2. `dividendYield` — 퍼센트로 보고 /100 하되, 교차검증 재료(`trailingAnnualDividendYield`,
+       소수로 온다)가 있으면 둘 중 그것과 로그로 가까운 단위를 고른다.
+       **trailing은 재무 통화 = 주가 통화일 때만 믿는다** — TSM은 TWD 배당 ÷ USD 주가라
+       0.0818(8.2%)로 오염돼 온다.
+    3. `trailingAnnualDividendYield` — 통화가 같을 때만.
+    """
+    g = info.get
+    price = _info_price(info)
+    rate = _pos(g("dividendRate"), allow_zero=True)
+    if rate is not None and price:
+        return rate / price
+    fc, pc = g("financialCurrency"), g("currency")
+    same_ccy = bool(fc and pc and str(fc).upper() == str(pc).upper())
+    trailing = _pos(g("trailingAnnualDividendYield"), allow_zero=True) if same_ccy else None
+    dy = _pos(g("dividendYield"), allow_zero=True)
+    if dy is not None:
+        if dy == 0:
+            return 0.0
+        as_pct, as_frac = dy / 100.0, dy
+        if trailing:
+            return min((as_pct, as_frac), key=lambda c: abs(np.log(c / trailing)))
+        return as_pct
+    return trailing
+
+
+# 클래스 주식수와 전 클래스 환산 주식수가 이 비율 넘게 다르면 화면에 알린다.
+# 자사주 매입 시점 차이 같은 잡음(실측 AAPL·TSM 0%)은 넘지 않고, 다중 클래스
+# (Meta 1.16배·NIKE 1.23배·알파벳 2.09배)는 넘는 선이다.
+SHARE_CLASS_GAP = 0.05
+
+
+def _company_shares(info: dict) -> float | None:
+    """회사 전체 보통주(전 클래스)를 **조회한 클래스의 가격으로 환산한** 주식 수.
+
+    야후 `sharesOutstanding`은 조회한 클래스만 센다(GOOGL 5.888e9). 그런데 순이익·자본·
+    `marketCap`은 회사 전체라, 그것으로 나누면 EPS·BPS가 클래스 비율만큼 부풀었다
+    (알파벳 2.09배 → 앱 PER 약 8 vs 야후 14~17).
+
+    우선순위 — 실측(2026-11-30):
+    1. `impliedSharesOutstanding` — 야후가 전 클래스를 조회 클래스 가격으로 환산한 값.
+       GOOGL 12.294e9 · BRK-B 2.1245e9(B주 환산 — A주 1주 = B주 1,500주) ·
+       AAPL·TSM은 sharesOutstanding과 같다.
+    2. `marketCap / 현재가`(같은 스냅숏) — 위 네 종목 모두 1과 소수 넷째 자리까지 같았다.
+    3. `sharesOutstanding` — 최후 수단(단일 클래스면 같은 값이다).
+    """
+    g = info.get
+    implied = _pos(g("impliedSharesOutstanding"))
+    if implied:
+        return implied
+    mcap, price = _pos(g("marketCap")), _info_price(info)
+    if mcap and price:
+        return mcap / price
+    return _pos(g("sharesOutstanding"))
+
+
 @file_cache("yf_profile", ttl_hours=168)
 def fetch_company_profile(yahoo_ticker: str) -> dict:
     """기업 소개용 프로필 — 영문 사업 요약·홈페이지·직원수. 개요는 자주 안 바뀌므로 7일 캐시."""
@@ -391,6 +561,9 @@ def _info_has_substance(m: dict) -> bool:
         m.get(k) is not None for k in ("market_cap", "price", "per", "pbr"))
 
 
+# ⚠ **이름을 올리지 않는다** — 밤 계수 빌드의 원천 기억이다(ADR-0051). 끊기면 야후 예산이
+# US에서 바닥나 KR 계수가 psr·ev_ebitda 없이 나간다. `shares`가 전 클래스 환산으로 바뀌기
+# 전의 옛 항목은 읽는 쪽이 가린다(`shares_class` 키가 없다 — `us_provider._shares_from_info`).
 @file_cache("peer_info_v3", ttl_hours=24, validate=_info_has_substance)
 def fetch_info_metrics(yahoo_ticker: str) -> dict:
     """한 종목의 info 기반 비교 지표 (json 캐시). 빈 응답은 캐시하지 않는다."""
@@ -412,7 +585,7 @@ def fetch_info_metrics(yahoo_ticker: str) -> dict:
         "pbr": g("priceToBook"),
         "psr": g("priceToSalesTrailing12Months"),
         "ev_ebitda": g("enterpriseToEbitda"),
-        "div_yield": _norm_div_yield(g("dividendYield")),
+        "div_yield": _info_div_yield(info),
         "roe": g("returnOnEquity"),
         "roa": g("returnOnAssets"),
         "gross_margin": g("grossMargins"),
@@ -427,7 +600,10 @@ def fetch_info_metrics(yahoo_ticker: str) -> dict:
         "beta": g("beta"),
         "sector": g("sector"),
         "industry": g("industry"),
-        "shares": g("sharesOutstanding"),
+        # 전 클래스 환산(_company_shares) — 순이익·자본·시총과 같은 '회사 전체' 기준.
+        # 조회 클래스만 센 값은 차이를 알리는 데만 쓴다(us_provider).
+        "shares": _company_shares(info),
+        "shares_class": g("sharesOutstanding"),
         "price": g("currentPrice") or g("regularMarketPrice") or g("previousClose"),
         # 재무제표 공시 통화. 주가 통화와 다르면(ADR) 주가÷재무 지표가 환율배만큼
         # 틀어진다 — models.currency_mismatch()가 이 값을 본다. v3로 올린 건
