@@ -59,6 +59,33 @@ getattr(sys.stdout, "reconfigure", lambda **_: None)(encoding="utf-8")
 
 OK, BAD = "[확인]", "[문제]"
 
+# KR 표본이 이보다 적으면 상장목록 필터의 단계별 생존 수를 찍는다(정상은 2,688행 안팎).
+# 9월(업종 NaN)·11월(시총 NaN) 모두 로그에 "스냅숏 0행"만 남아 원인을 따로 조사해야 했다.
+KR_THIN_SNAPSHOT_ROWS = 1000
+
+
+def _kr_pool_funnel(listing) -> str:
+    """`collect_kr`의 표본 필터를 같은 순서로 누적해 센 한 줄."""
+    import pandas as pd
+
+    def col(name, default):
+        return listing[name] if name in listing.columns else pd.Series(default, index=listing.index)
+
+    common = col("is_common", False).fillna(False).astype(bool)
+    sector = common & col("Sector", None).notna()
+    marcap = sector & (pd.to_numeric(col("Marcap", None), errors="coerce") > 0)
+    return (f"전체 {len(listing):,} · 보통주 {int(common.sum()):,} · "
+            f"업종 있음 {int(sector.sum()):,} · 시총>0 {int(marcap.sum()):,}")
+
+
+def _say_kr_funnel() -> None:
+    """진단이 빌드를 죽이면 안 된다 — 못 세면 못 셌다고만 한다."""
+    try:
+        from src.data.universe import get_kr_listing
+        print(f"{BAD} KR: 표본 필터 생존 — {_kr_pool_funnel(get_kr_listing())}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"{BAD} KR: 표본 필터 생존 수를 세지 못했다 — {type(exc).__name__}")
+
 
 def build(market: str) -> tuple[dict | None, int]:
     """(계수, 표본 행 수). 실패하면 (None, 0)."""
@@ -67,6 +94,8 @@ def build(market: str) -> tuple[dict | None, int]:
     from src.data.universe_multiples import _coefficients_usable
 
     snap = collect_kr() if market == "KR" else collect_us()
+    if market == "KR" and len(snap) < KR_THIN_SNAPSHOT_ROWS:
+        _say_kr_funnel()
     coef = build_coefficients(snap)
     if not _coefficients_usable(coef):
         # **얼마나 모자란지 함께 찍는다**(ADR-0051). "통과하지 못했다"만으로는 다리가

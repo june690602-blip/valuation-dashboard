@@ -46,6 +46,53 @@ def _krx_desc_recent():
     return None
 
 
+# 상장목록도 같은 저장소의 날짜별 CSV다. 2026-11-26 실행부터 원천이 '아직 시세가 없는 날'의
+# 파일에 값 대신 `-`를 넣기 시작했다(KRX 응답에 `lateInfoMsgCd` 열이 새로 생겼다).
+# 직접 본 것은 주말(11-28·29)과 장 시작 전 갱신본(11-30)이고, 평일 11-26·27 파일은 나중에
+# 채워졌지만 그날 두 번의 빌드는 모두 0행이었다 — 당일 파일은 늦게까지 비어 있다고 본다.
+# 종목·주식수는 있고 `Marcap`이 전부 NaN · `Close`가 "-"라, 계수 빌드의 `Marcap > 0`에서
+# **KR 표본이 0행**이 됐고(9회 연속 빨간불) 피어 선정의 규모 근접도 함께 죽었다.
+# 시총이 쓸 만한 최근 날짜로 물러난다.
+KRX_LISTING_URL = ("https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/"
+                   "refs/heads/master/data/listing/krx/{day}.csv")
+# 업종의 45일을 베끼지 않는다 — 시총은 날마다 바뀌는 값이라 낡은 것은 틀린 것이다.
+# 설·추석 연휴(주말 포함 최장 열흘 안팎)를 넘길 만큼만 본다.
+KRX_LISTING_LOOKBACK_DAYS = 10
+# `Marcap > 0`인 행이 이 비율에 못 미치면 시세가 빈 목록으로 본다(정상은 거의 100%).
+MARCAP_USABLE_RATIO = 0.5
+
+
+def _marcap_usable(df) -> bool:
+    """시총이 절반 이상 양수로 채워져 있는가. "-" 같은 문자열은 결측으로 센다."""
+    cols = getattr(df, "columns", None)
+    if cols is None or "Marcap" not in cols or len(df) == 0:
+        return False
+    mc = pd.to_numeric(df["Marcap"], errors="coerce")
+    return bool((mc > 0).mean() >= MARCAP_USABLE_RATIO)
+
+
+def _krx_listing_recent():
+    """시총이 채워진 상장목록을 최근 날짜로 받아온다. 창 안에 없으면 None.
+
+    받은 파일도 시세가 비어 있을 수 있다(주말·장 시작 전 갱신본) — **시총이 쓸 만할 때만**
+    채택하고, 아니면 404처럼 다음 날짜로 넘어간다.
+    """
+    today = date.today()
+    for back in range(KRX_LISTING_LOOKBACK_DAYS):
+        day = today - timedelta(days=back)
+        try:
+            df = pd.read_csv(KRX_LISTING_URL.format(day=day.isoformat()),
+                             index_col=0, dtype={"Code": str})
+        except Exception:  # noqa: BLE001 — 없는 날짜는 404다. 다음 날짜로 넘어간다
+            continue
+        if not _marcap_usable(df):
+            continue
+        print(f"[universe] KRX 상장목록의 시총이 비어 있어 {day}자 파일로 바꿨습니다.",
+              flush=True)
+        return df
+    return None
+
+
 def _krx_desc():
     """업종분류 표. fdr이 실패하면 날짜를 물러나 직접 받는다. 둘 다 없으면 None."""
     import FinanceDataReader as fdr
@@ -57,14 +104,17 @@ def _krx_desc():
 
 
 def _kr_listing_usable(df) -> bool:
-    """업종이 절반도 안 채워진 목록은 **캐시에 남기지 않는다.**
+    """업종이나 시총이 절반도 안 채워진 목록은 **캐시에 남기지 않는다.**
 
     예전에는 업종 조회 실패를 조용히 삼키고 `Sector`를 NaN으로 채웠다. 그 목록이
     24시간 캐시에 눌러앉으면 그동안 KR 계수·피어 선정이 통째로 죽는데 화면에는
     아무 표시도 없다. 한 번의 원천 실패가 하루를 먹지 않게 여기서 막는다.
+    시총도 같다(2026-11-26) — 시세가 빈 목록이 하루 동안 규모 근접을 죽이지 않게 한다.
     """
     cols = getattr(df, "columns", None)
     if cols is None or "Code" not in cols or len(df) < 1000:
+        return False
+    if not _marcap_usable(df):
         return False
     return "Sector" in cols and bool(df["Sector"].notna().mean() >= 0.5)
 
@@ -97,6 +147,16 @@ def get_kr_listing() -> pd.DataFrame:
             "확인한 뒤 잠시 후 다시 시도하세요."
         ) from last
     base = base.rename(columns={"Symbol": "Code"})
+    if not _marcap_usable(base):
+        # 시세 칸만 빈 목록 — 최근 날짜 파일로 **통째로** 바꾼다. 시총만 갈아 끼우면
+        # 종가·주식수와 날짜가 어긋난다.
+        recent = _krx_listing_recent()
+        if recent is None:
+            print("[universe] KRX 상장목록의 시총이 비어 있고 최근 "
+                  f"{KRX_LISTING_LOOKBACK_DAYS}일 안에 대신 쓸 파일도 없습니다 — 시총 없이 "
+                  "진행합니다. 피어 규모 근접과 이번 KR 회귀 계수가 빠집니다.", flush=True)
+        else:
+            base = recent.rename(columns={"Symbol": "Code"})
     keep = [c for c in ["Code", "Name", "Market", "Marcap", "Stocks", "Close"] if c in base.columns]
     base = base[keep].copy()
 
