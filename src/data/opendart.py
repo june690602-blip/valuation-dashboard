@@ -34,7 +34,9 @@ DART_MAP: dict[str, tuple] = {
     "operating_income": (("IS", "CIS"),
                          ["dart_OperatingIncomeLoss", "ifrs-full_ProfitLossFromOperatingActivities"],
                          ["영업이익"]),
-    "net_income": (("IS", "CIS"), ["ifrs-full_ProfitLoss"], ["당기순이익"]),
+    # **회사 전체**의 순이익(비지배지분 포함)이다 — 자산과 짝짓는 자리(ROA·F-Score) 전용.
+    # 주주 몫인 `net_income`은 여기서 읽지 않고 아래 `_attribute`가 가려낸다(ADR-0057).
+    "net_income_total": (("IS", "CIS"), ["ifrs-full_ProfitLoss"], ["당기순이익"]),
     "pretax_income": (("IS", "CIS"), ["ifrs-full_ProfitLossBeforeTax"],
                       ["법인세비용차감전순이익", "법인세비용차감전순손익"]),
     "tax_expense": (("IS", "CIS"), ["ifrs-full_IncomeTaxExpenseContinuingOperations"],
@@ -51,8 +53,9 @@ DART_MAP: dict[str, tuple] = {
     # 넓은 계정이라 이자비용이 아니다(실측: 삼성전자 2025년 금융비용 11.7조 vs 이자비용 0.61조).
     "interest_expense": (("IS", "CIS"), ["ifrs-full_InterestExpense"], ["이자비용"]),
     "total_assets": (("BS",), ["ifrs-full_Assets"], ["자산총계"]),
-    "total_equity": (("BS",), ["ifrs-full_EquityAttributableToOwnersOfParent",
-                               "ifrs-full_Equity"], ["지배기업의소유주에게귀속되는자본", "자본총계"]),
+    # **회사 전체**의 자본(비지배지분 포함) — 부채비율의 분모와 EV 다리의 비지배지분 차감용.
+    # 주주 몫인 `total_equity`는 아래 `_attribute`가 가려낸다(ADR-0057).
+    "equity_total": (("BS",), ["ifrs-full_Equity", "ifrs_Equity"], ["자본총계"]),
     "total_liabilities": (("BS",), ["ifrs-full_Liabilities"], ["부채총계"]),
     "current_assets": (("BS",), ["ifrs-full_CurrentAssets"], ["유동자산"]),
     "current_liabilities": (("BS",), ["ifrs-full_CurrentLiabilities"], ["유동부채"]),
@@ -172,6 +175,147 @@ def _find_row(rows: list[dict], sj_set: set, ids: list[str], keywords: list[str]
     return None
 
 
+# ── 귀속: 주주 몫과 회사 전체를 가른다 (ADR-0057) ─────────────────────
+# 연결재무제표의 당기순이익·자본총계는 **비지배지분을 포함한 회사 전체**다. 주가·주당 값·
+# ROE는 주주 몫끼리 견줘야 한다. 예전에는 순이익은 전체를, 자본은 지배 몫을 읽어 ROE가
+# 부풀었고(상장 934곳 중 22%에서 5% 넘게), 야후 분기 합(TTM — 지배 몫)과도 어긋났다.
+_AMOUNTS = ("thstrm_amount", "frmtrm_amount", "bfefrmtrm_amount")
+
+
+def _ids(name: str) -> list[str]:
+    """계정 코드의 두 접두사. 2015~2018년에 낸 보고서는 `ifrs_`로 시작한다 —
+    `ifrs-full_`만 보면 그 보고서들에서 코드로는 한 줄도 못 찾는다(실측 275/275)."""
+    return [f"ifrs-full_{name}", f"ifrs_{name}"]
+
+
+_INCOME = ({"IS", "CIS"}, _ids("ProfitLoss"), ["당기순이익"])
+_EQUITY = ({"BS"}, _ids("Equity"), ["자본총계"])
+_NI_PARENT = _ids("ProfitLossAttributableToOwnersOfParent")
+_NI_MINORITY = _ids("ProfitLossAttributableToNoncontrollingInterests")
+_EQ_PARENT = _ids("EquityAttributableToOwnersOfParent")
+_EQ_PARENT_NAMES = ["지배기업의소유주에게귀속되는자본"]
+
+
+def _name(r: dict) -> str:
+    return (r.get("account_nm") or "").replace(" ", "")
+
+
+def _amounts(r: dict) -> dict[str, float]:
+    return {f: _num(r.get(f)) for f in _AMOUNTS}
+
+
+def _parent_by_identity(rows: list[dict], sj: set, total_ids: list[str],
+                        total_names: list[str]) -> dict[str, float] | None:
+    """코드가 없는 보고서에서 지배 몫을 **항등식으로** 찾는다 → {기간 필드: 값}.
+
+    `지배 + 비지배 = 합계`를 만족하면 그 '지배' 쪽이 답이다. 이름만 보면 순이익의 귀속 줄과
+    총포괄손익의 귀속 줄이 구별되지 않는데(글자가 같다), 뒤쪽은 더해서 총포괄손익이 되므로
+    걸러진다. 기타포괄손익이 0이면 두 값이 같아 어느 쪽을 집어도 맞다.
+
+    한 쌍이 없으면 **줄 전부의 합**으로 본다 — 귀속을 계속영업·중단영업으로 나눠 두 쌍으로
+    적는 회사가 있다(실측: 사조씨푸드 2019). 그때 총포괄손익의 귀속 줄은 코드·이름으로 가린다.
+    """
+    total = _find_row(rows, sj, total_ids, total_names)
+    if not total:
+        return None
+    part = [r for r in rows if r.get("sj_div") in sj and r is not total]
+    mine = [r for r in part if "지배" in _name(r) and "비지배" not in _name(r)]
+    theirs = [r for r in part if "비지배" in _name(r)]
+
+    def close(x: float, t: float) -> bool:
+        return not pd.isna(x) and abs(x - t) <= max(1e3, 1e-5 * abs(t))
+
+    def plain(rs: list[dict]) -> list[dict]:
+        return [r for r in rs if "ComprehensiveIncome" not in (r.get("account_id") or "")
+                and "포괄" not in _name(r)]
+
+    for field in _AMOUNTS:
+        t = _num(total.get(field))
+        if pd.isna(t):
+            continue
+        for a in mine:
+            for b in theirs:
+                if close(_num(a.get(field)) + _num(b.get(field)), t):
+                    return _amounts(a)
+        ms, ts = plain(mine), plain(theirs)
+        if len(ms) > 1 and close(sum(_num(r.get(field)) for r in ms + ts), t):
+            return {f: sum(_num(r.get(f)) for r in ms) for f in _AMOUNTS}
+    return None
+
+
+def _has_minority(rows: list[dict]) -> bool:
+    """재무상태표에 비지배지분이 있는가. 값이 정확히 0이면 없는 것이다."""
+    return any(r.get("sj_div") == "BS" and "비지배" in (r.get("account_nm") or "")
+               and _num(r.get("thstrm_amount")) != 0 for r in rows)
+
+
+def _attribute(rows: list[dict]) -> dict[str, dict[str, float]]:
+    """{'net_income'|'total_equity': {기간 필드: 지배주주 몫}} — **가려낸 것만** 담는다.
+
+    찾는 순서(앞의 것이 서면 뒤는 보지 않는다):
+      1. 계정 코드 (`…AttributableToOwnersOfParent` · 두 접두사)
+      2. 순이익만: 총순이익 − 비지배 몫 (비지배 줄만 코드로 있는 보고서 · 실측 NAVER 2019)
+      3. 항등식 `지배 + 비지배 = 합계` (`_parent_by_identity`)
+      4. 비지배지분이 아예 없다 → 합계가 곧 주주 몫 (별도재무제표 · 100% 자회사뿐인 회사)
+      5. 자본만: 한글 이름 (예전 매핑이 하던 일)
+
+    **끝까지 못 가려내면 키를 넣지 않는다.** 전체 값을 주주 몫이라고 부르지 않기 위해서다 —
+    그 해는 다른 보고서가 가려낸 값이 먼저 채우고, 그래도 비면 `settle_attribution`이
+    전체 값으로 메우며 **몇 년인지 세어서 알린다**(실측 9,397 종목·연도 중 1.1%).
+    """
+    out: dict[str, dict[str, float]] = {}
+    minority = _has_minority(rows)
+
+    total = _find_row(rows, _INCOME[0], DART_MAP["net_income_total"][1],
+                      [k.replace(" ", "") for k in DART_MAP["net_income_total"][2]])
+    parent = _find_row(rows, _INCOME[0], _NI_PARENT, [])
+    theirs = _find_row(rows, _INCOME[0], _NI_MINORITY, [])
+    if parent:
+        out["net_income"] = _amounts(parent)
+    elif theirs and total:
+        out["net_income"] = {f: _num(total.get(f)) - _num(theirs.get(f)) for f in _AMOUNTS}
+    elif (found := _parent_by_identity(rows, *_INCOME)) is not None:
+        out["net_income"] = found
+    elif total and not minority:
+        out["net_income"] = _amounts(total)
+
+    whole = _find_row(rows, *_EQUITY)
+    parent = _find_row(rows, _EQUITY[0], _EQ_PARENT, [])
+    if parent:
+        out["total_equity"] = _amounts(parent)
+    elif (found := _parent_by_identity(rows, *_EQUITY)) is not None:
+        out["total_equity"] = found
+    elif whole and not minority:
+        out["total_equity"] = _amounts(whole)
+    elif (named := _find_row(rows, _EQUITY[0], [], _EQ_PARENT_NAMES)) is not None:
+        out["total_equity"] = _amounts(named)
+    return out
+
+
+# (주주 몫, 그것을 못 가려냈을 때 대신 쓰는 회사 전체 값)
+_ATTRIBUTED = (("net_income", "net_income_total"), ("total_equity", "equity_total"))
+
+
+def settle_attribution(df: pd.DataFrame) -> tuple[pd.DataFrame, list[int]]:
+    """주주 몫을 끝내 못 가려낸 해를 회사 전체 값으로 메운다 → (새 프레임, 순이익이 그랬던 해).
+
+    보고서를 **다 합친 뒤에** 부른다 — 한 보고서가 못 가려낸 해를 다른 보고서가 가려냈을 수
+    있기 때문이다. 메운 해는 정의가 섞인 자리이므로 호출부가 사용자에게 알린다.
+    """
+    out = df.copy()
+    unresolved: list[int] = []
+    for col, whole in _ATTRIBUTED:
+        if whole not in out.columns:
+            continue
+        if col not in out.columns:
+            out[col] = np.nan
+        miss = out[col].isna() & out[whole].notna()
+        if col == "net_income":
+            unresolved = [int(y) for y in out.index[miss]]
+        out.loc[miss, col] = out.loc[miss, whole]
+    return out, unresolved
+
+
 def _fetch_report(key: str, corp: str, year: int, fs_div: str | None = None) -> dict | None:
     """단일 연간 보고서(전체 재무제표). 연결(CFS) 우선, 없으면 별도(OFS)."""
     for fs in ((fs_div,) if fs_div else ("CFS", "OFS")):
@@ -208,6 +352,11 @@ def _parse_report(j: dict, base: int) -> dict[int, dict]:
             continue
         for year, field in amounts:
             out[year][col] = _num(row.get(field))
+
+    # 주주 몫(순이익·자본)은 매핑 표가 아니라 귀속 규칙이 정한다 — 가려낸 것만 들어온다.
+    for col, by_field in _attribute(rows).items():
+        for year, field in amounts:
+            out[year][col] = by_field[field]
 
     # 더해야 이름표와 맞는 항목(단기금융상품 등). 본 계정이 없으면 더하지 않는다 —
     # 단기금융상품만 있는 값을 '현금'이라고 부르면 그게 다시 이름표 불일치가 된다.
@@ -276,6 +425,7 @@ def _dart_financials_df(stock_code: str) -> pd.DataFrame:
                     slot[c] = v
 
     df = pd.DataFrame.from_dict(data, orient="index").sort_index()
+    df, unresolved = settle_attribution(df)
     # 매출 또는 자산총계 중 하나라도 있는 연도만 (은행 등 매출 개념 없는 업종 대응)
     mask = pd.Series(False, index=df.index)
     for c in ("revenue", "total_assets", "net_income"):
@@ -291,6 +441,7 @@ def _dart_financials_df(stock_code: str) -> pd.DataFrame:
     else:
         df["fiscal_end"] = pd.to_datetime(df["fiscal_end"], errors="coerce").fillna(fallback_dates)
     df.attrs["fs_div"] = fs_div
+    df.attrs["ni_unresolved"] = [y for y in unresolved if y in df.index]
     return df
 
 
@@ -305,4 +456,9 @@ def get_dart_financials(stock_code: str) -> tuple[pd.DataFrame | None, str, list
     if df is None or df.empty:
         return None, "", ["OpenDART에 연간 재무제표가 없어 yfinance를 사용합니다."]
     fs = "연결" if df.attrs.get("fs_div") == "CFS" else "별도"
-    return df, f"DART {fs}(공시 원본)", []
+    warnings = []
+    if unresolved := df.attrs.get("ni_unresolved"):
+        years = "·".join(str(y) for y in unresolved)
+        warnings.append(f"{years}년은 공시에서 지배주주 순이익을 가려내지 못해 비지배지분을 "
+                        "포함한 순이익을 썼습니다 — 그 해의 주당 이익·ROE가 실제보다 클 수 있습니다.")
+    return df, f"DART {fs}(공시 원본)", warnings
