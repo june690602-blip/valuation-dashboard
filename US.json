@@ -1,0 +1,274 @@
+{
+ "pbr": {
+  "leg": "pbr",
+  "intercept": -4.22584978603167,
+  "beta_size": 0.21375853642055423,
+  "size_knots": [
+   24.11401070950367,
+   25.68103092742554
+  ],
+  "size_slopes": [
+   -0.16613007135598798,
+   -0.002130505583036511
+  ],
+  "roe_coef": {
+   "≤-20%": 0.0,
+   "-20~-5%": -0.304431430588479,
+   "-5~0%": -0.3568854639568332,
+   "0~5%": -0.35171108597515494,
+   "5~10%": -0.20158021522754524,
+   "10~15%": -0.07793413891439871,
+   "15~25%": 0.2702729833014633,
+   ">25%": 0.8309899764282768
+  },
+  "sector_coef": {
+   "Communication Services": 0.0,
+   "Consumer Discretionary": 0.2573636246595618,
+   "Consumer Staples": 0.28092833224346603,
+   "Energy": -0.2558489008997335,
+   "Financials": -0.11630974824367567,
+   "Health Care": 0.563736209850528,
+   "Industrials": 0.44682836712125684,
+   "Information Technology": 0.6409338593542934,
+   "Materials": 0.18838395883861422,
+   "Real Estate": 0.1692026129261677,
+   "Utilities": 0.06908869181459126,
+   "기타": 0.0
+  },
+  "n": 1386,
+  "mcap_min": 184399248.0,
+  "mcap_max": 3508584841216.0,
+  "sector_median_mcap": {
+   "Communication Services": 14045568000.0,
+   "Consumer Discretionary": 4795081216.0,
+   "Consumer Staples": 7824221184.0,
+   "Energy": 6304246528.0,
+   "Financials": 5694150144.0,
+   "Health Care": 9082746880.0,
+   "Industrials": 7680731648.0,
+   "Information Technology": 8420248064.0,
+   "Materials": 6993359360.0,
+   "Real Estate": 6283779072.0,
+   "Utilities": 17826187264.0,
+   "기타": 7020187648.0
+  },
+  "sector_median_roe_coef": {
+   "Communication Services": -0.07793413891439871,
+   "Consumer Discretionary": 0.2702729833014633,
+   "Consumer Staples": 0.0,
+   "Energy": 0.0,
+   "Financials": -0.07793413891439871,
+   "Health Care": -0.07793413891439871,
+   "Industrials": 0.2702729833014633,
+   "Information Technology": -0.07793413891439871,
+   "Materials": -0.07793413891439871,
+   "Real Estate": -0.20158021522754524,
+   "Utilities": -0.20158021522754524,
+   "기타": -0.07793413891439871
+  }
+ },
+ "per": {
+  "leg": "per",
+  "intercept": -0.8074556868645919,
+  "beta_size": 0.1538234757665082,
+  "size_knots": [
+   24.394010483370348,
+   25.824335801569955
+  ],
+  "size_slopes": [
+   -0.17458802273299465,
+   0.08244098509358745
+  ],
+  "roe_coef": {
+   "≤-20%": 0.0,
+   "-20~-5%": 0.0,
+   "-5~0%": 0.0,
+   "0~5%": 1.1036168924338443,
+   "5~10%": 0.3289385257538736,
+   "10~15%": 0.02676361253590988,
+   "15~25%": -0.024294997864849278,
+   ">25%": -0.08958313277212418
+  },
+  "sector_coef": {
+   "Communication Services": 0.0,
+   "Consumer Discretionary": 0.19954140438508997,
+   "Consumer Staples": 0.32410466844287417,
+   "Energy": -0.1779491673651857,
+   "Financials": -0.14158639489427335,
+   "Health Care": 0.5149121603900473,
+   "Industrials": 0.4290094056483944,
+   "Information Technology": 0.5546200037425898,
+   "Materials": 0.23007511818095114,
+   "Real Estate": 0.22490991387870077,
+   "Utilities": -0.035912702750860157,
+   "기타": 0.0
+  },
+  "n": 1308,
+  "mcap_min": 206732704.0,
+  "mcap_max": 5026245771264.0,
+  "sector_median_mcap": {
+   "Communication Services": 18131942400.0,
+   "Consumer Discretionary": 5410807808.0,
+   "Consumer Staples": 13263769600.0,
+   "Energy": 8731242496.0,
+   "Financials": 5794800128.0,
+   "Health Care": 10824843264.0,
+   "Industrials": 9761851904.0,
+   "Information Technology": 9307741184.0,
+   "Materials": 8386287104.0,
+   "Real Estate": 9436323840.0,
+   "Utilities": 19878650880.0,
+   "기타": 8401753344.0
+  },
+  "sector_median_roe_coef": {
+   "Communication Services": -0.024294997864849278,
+   "Consumer Discretionary": -0.024294997864849278,
+   "Consumer Staples": -0.024294997864849278,
+   "Energy": -0.024294997864849278,
+   "Financials": 0.02676361253590988,
+   "Health Care": 0.0,
+   "Industrials": -0.024294997864849278,
+   "Information Technology": -0.024294997864849278,
+   "Materials": 0.02676361253590988,
+   "Real Estate": 0.3289385257538736,
+   "Utilities": 0.3289385257538736,
+   "기타": -0.024294997864849278
+  }
+ },
+ "psr": {
+  "leg": "psr",
+  "intercept": -6.043175108587305,
+  "beta_size": 0.28460498362835196,
+  "size_knots": [
+   24.24073498214237,
+   25.745010075705906
+  ],
+  "size_slopes": [
+   -0.17806307276490654,
+   0.12898432087810247
+  ],
+  "roe_coef": {
+   "≤-20%": 0.0,
+   "-20~-5%": -0.4364398977245374,
+   "-5~0%": -0.07231975018356109,
+   "0~5%": -0.05205431676762149,
+   "5~10%": 0.04228856804659429,
+   "10~15%": 0.019537427023837237,
+   "15~25%": 0.07543946784775282,
+   ">25%": 0.185314840332131
+  },
+  "sector_coef": {
+   "Communication Services": 0.0,
+   "Consumer Discretionary": -0.32444746468546426,
+   "Consumer Staples": -0.42938514264126415,
+   "Energy": -0.008242843472163957,
+   "Financials": 0.5163757262985201,
+   "Health Care": 0.5110141417105266,
+   "Industrials": 0.06930073035367194,
+   "Information Technology": 0.6585136504544362,
+   "Materials": -0.1306154900186499,
+   "Real Estate": 1.2235955834554098,
+   "Utilities": 0.369652434658986,
+   "기타": 0.0
+  },
+  "n": 1496,
+  "mcap_min": 135690304.0,
+  "mcap_max": 5026245771264.0,
+  "sector_median_mcap": {
+   "Communication Services": 11951903744.0,
+   "Consumer Discretionary": 4981611520.0,
+   "Consumer Staples": 12052886528.0,
+   "Energy": 6367312896.0,
+   "Financials": 5753369088.0,
+   "Health Care": 9368141824.0,
+   "Industrials": 8123702272.0,
+   "Information Technology": 9200398848.0,
+   "Materials": 6806317056.0,
+   "Real Estate": 7189208064.0,
+   "Utilities": 17826187264.0,
+   "기타": 7319837696.0
+  },
+  "sector_median_roe_coef": {
+   "Communication Services": 0.04228856804659429,
+   "Consumer Discretionary": 0.04228856804659429,
+   "Consumer Staples": 0.04228856804659429,
+   "Energy": 0.04228856804659429,
+   "Financials": 0.04228856804659429,
+   "Health Care": 0.04228856804659429,
+   "Industrials": 0.07543946784775282,
+   "Information Technology": 0.04228856804659429,
+   "Materials": 0.019537427023837237,
+   "Real Estate": 0.019537427023837237,
+   "Utilities": 0.04228856804659429,
+   "기타": 0.04228856804659429
+  }
+ },
+ "ev_ebitda": {
+  "leg": "ev_ebitda",
+  "intercept": -0.554084873189913,
+  "beta_size": 0.12836962014129313,
+  "size_knots": [
+   24.312154499761796,
+   25.698332631573326
+  ],
+  "size_slopes": [
+   -0.07236402805268664,
+   -0.007090108670612192
+  ],
+  "roe_coef": {
+   "≤-20%": 0.0,
+   "-20~-5%": 0.25725242926911457,
+   "-5~0%": 0.22367249690500282,
+   "0~5%": 0.18212831372074587,
+   "5~10%": 0.06184269241088212,
+   "10~15%": -0.05500625793103137,
+   "15~25%": -0.03200506116673557,
+   ">25%": -0.033454946363891715
+  },
+  "sector_coef": {
+   "Communication Services": 0.0,
+   "Consumer Discretionary": 0.12719985718909893,
+   "Consumer Staples": 0.09084395561955157,
+   "Energy": -0.5048108635860253,
+   "Financials": -0.021240485046142153,
+   "Health Care": 0.363920955987133,
+   "Industrials": 0.27426757589472966,
+   "Information Technology": 0.4944139045721145,
+   "Materials": -0.06380693949240519,
+   "Real Estate": 0.4250164907889002,
+   "Utilities": 0.08739189113132118,
+   "기타": 0.0
+  },
+  "n": 1304,
+  "mcap_min": 135690304.0,
+  "mcap_max": 5026245771264.0,
+  "sector_median_mcap": {
+   "Communication Services": 12998735872.0,
+   "Consumer Discretionary": 4981611520.0,
+   "Consumer Staples": 12052886528.0,
+   "Energy": 6367312896.0,
+   "Financials": 9706980864.0,
+   "Health Care": 10001915904.0,
+   "Industrials": 8123702272.0,
+   "Information Technology": 9425661440.0,
+   "Materials": 6806317056.0,
+   "Real Estate": 7224580352.0,
+   "Utilities": 17826187264.0,
+   "기타": 7964821504.0
+  },
+  "sector_median_roe_coef": {
+   "Communication Services": -0.03200506116673557,
+   "Consumer Discretionary": -0.03200506116673557,
+   "Consumer Staples": -0.03200506116673557,
+   "Energy": -0.03200506116673557,
+   "Financials": -0.03200506116673557,
+   "Health Care": -0.03200506116673557,
+   "Industrials": -0.03200506116673557,
+   "Information Technology": -0.03200506116673557,
+   "Materials": -0.03200506116673557,
+   "Real Estate": 0.06184269241088212,
+   "Utilities": 0.06184269241088212,
+   "기타": -0.03200506116673557
+  }
+ }
+}
