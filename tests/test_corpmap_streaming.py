@@ -44,7 +44,7 @@ class _Resp:
 class CorpMapTests(unittest.TestCase):
     def _run(self, entries):
         with patch.object(opendart, "get_api_key", return_value="키"), \
-             patch.object(opendart.requests, "get", return_value=_Resp(_zip_bytes(entries))):
+             patch.object(opendart.http_client, "get", return_value=_Resp(_zip_bytes(entries))):
             return opendart.get_corp_code_map.__wrapped__()
 
     def test_maps_stock_code_to_corp_code(self):

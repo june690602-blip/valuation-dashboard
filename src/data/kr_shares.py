@@ -20,8 +20,8 @@ import datetime as _dt
 from dataclasses import dataclass
 
 import pandas as pd
-import requests
 
+from . import http_client
 from .cache import file_cache
 from .opendart import BASE, _num, get_api_key, get_corp_code_map
 
@@ -97,7 +97,7 @@ def _share_totals(stock_code: str) -> list[dict]:
     corp = cmap.at[stock_code, "corp_code"]
     top = _dt.date.today().year - 1
     for year in range(top, top - REPORT_LOOKBACK, -1):
-        j = requests.get(f"{BASE}/stockTotqySttus.json", params={
+        j = http_client.get(f"{BASE}/stockTotqySttus.json", params={
             "crtfc_key": key, "corp_code": corp, "bsns_year": str(year),
             "reprt_code": "11011"}, timeout=30).json()
         if j.get("status") != "000":

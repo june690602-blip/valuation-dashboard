@@ -13,7 +13,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-import requests
+from . import http_client
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,7 +82,7 @@ def _model_hint() -> str:
 
 
 def _list_models(key: str) -> list[str]:
-    r = requests.get(f"{BASE}/models", params={"key": key}, timeout=20)
+    r = http_client.get(f"{BASE}/models", params={"key": key}, timeout=20)
     r.raise_for_status()
     out = []
     for m in r.json().get("models", []):
@@ -176,8 +176,8 @@ def generate_text(prompt: str, temperature: float = 0.4, max_tokens: int = 2048,
         if "2.5" in model:
             model_cfg["thinkingConfig"] = {"thinkingBudget": 0}
         body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": model_cfg}
-        r = requests.post(f"{BASE}/models/{model}:generateContent",
-                          params={"key": key}, json=body, timeout=timeout)
+        r = http_client.post(f"{BASE}/models/{model}:generateContent",
+                             params={"key": key}, json=body, timeout=timeout)
         if r.status_code == 200:
             parts = (r.json().get("candidates", [{}])[0].get("content", {}) or {}).get("parts", [])
             text = "".join(p.get("text", "") for p in parts).strip()

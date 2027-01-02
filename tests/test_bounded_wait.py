@@ -47,7 +47,7 @@ class GenerateTextBudgetTests(unittest.TestCase):
 
         with patch.object(gemini, "resolve_candidates", lambda: self.models), \
              patch.object(gemini, "get_api_key", lambda: "k"), \
-             patch.object(gemini.requests, "post", slow_post):
+             patch.object(gemini.http_client, "post", slow_post):
             t0 = time.perf_counter()
             with self.assertRaises(RuntimeError):
                 gemini.generate_text("p", budget=budget)
@@ -77,7 +77,7 @@ class GenerateTextBudgetTests(unittest.TestCase):
 
         with patch.object(gemini, "resolve_candidates", lambda: self.models), \
              patch.object(gemini, "get_api_key", lambda: "k"), \
-             patch.object(gemini.requests, "post", post):
+             patch.object(gemini.http_client, "post", post):
             self.assertEqual(gemini.generate_text("p"), "답변")
         self.assertEqual(seen, [gemini.REQUEST_TIMEOUT])
 

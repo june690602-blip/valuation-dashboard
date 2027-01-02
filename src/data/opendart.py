@@ -17,8 +17,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import requests
 
+from . import http_client
 from .cache import file_cache
 
 BASE = "https://opendart.fss.or.kr/api"
@@ -136,7 +136,7 @@ def get_corp_code_map() -> pd.DataFrame:
     key = get_api_key()
     if not key:
         raise ValueError("OpenDART API 키가 없습니다.")
-    r = requests.get(f"{BASE}/corpCode.xml", params={"crtfc_key": key}, timeout=60)
+    r = http_client.get(f"{BASE}/corpCode.xml", params={"crtfc_key": key}, timeout=60)
     r.raise_for_status()
     import xml.etree.ElementTree as ET
     rows = []
@@ -380,7 +380,7 @@ def _fetch_report(key: str, corp: str, year: int, fs_div: str | None = None) -> 
     """단일 연간 보고서(전체 재무제표). 연결(CFS) 우선, 없으면 별도(OFS)."""
     for fs in ((fs_div,) if fs_div else ("CFS", "OFS")):
         try:
-            r = requests.get(f"{BASE}/fnlttSinglAcntAll.json", params={
+            r = http_client.get(f"{BASE}/fnlttSinglAcntAll.json", params={
                 "crtfc_key": key, "corp_code": corp, "bsns_year": str(year),
                 "reprt_code": "11011", "fs_div": fs}, timeout=40)
             j = r.json()

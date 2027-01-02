@@ -19,9 +19,9 @@ import re
 import time
 
 import pandas as pd
-import requests
 import yfinance as yf
 
+from . import http_client
 from .base import fetch_index_prices, fetch_prices, fetch_prices_raw
 from .models import ETFData
 from .naver import fetch_naver_fundamental
@@ -132,7 +132,7 @@ def _fetch_etf_item_list() -> tuple[dict, str | None]:
     if _list_cache["items"] and (now - _list_cache["ts"]) < _LIST_TTL_SEC:
         return _list_cache["items"], None
     try:
-        r = requests.get(_ITEM_LIST_URL, headers=_HEADERS_LIST, timeout=15)
+        r = http_client.get(_ITEM_LIST_URL, headers=_HEADERS_LIST, timeout=15)
         r.raise_for_status()
         items = ((r.json() or {}).get("result") or {}).get("etfItemList") or []
         by_code = {str(it["itemcode"]): it for it in items if it.get("itemcode")}
@@ -317,7 +317,7 @@ def fetch_kr_etf(code: str) -> ETFData:
     # (시점이 하루 뒤처져 소스 A의 price와 짝지으면 괴리가 왜곡된다 — 모듈 docstring 참고).
     analysis: dict = {}
     try:
-        r = requests.get(_ANALYSIS_URL.format(code=code), headers=_HEADERS, timeout=15)
+        r = http_client.get(_ANALYSIS_URL.format(code=code), headers=_HEADERS, timeout=15)
         r.raise_for_status()
         analysis = r.json() or {}
     except Exception:

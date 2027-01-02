@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 
 import requests
 
+from . import http_client
 from .cache import file_cache
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -65,7 +66,7 @@ def _google_news(query: str, market: str, limit: int) -> list[dict]:
         url = f"https://news.google.com/rss/search?q={query}&hl=ko&gl=KR&ceid=KR:ko"
     else:
         url = f"https://news.google.com/rss/search?q={query}%20stock&hl=en-US&gl=US&ceid=US:en"
-    r = requests.get(url, headers=_HEADERS, timeout=20)
+    r = http_client.get(url, headers=_HEADERS, timeout=20)
     r.raise_for_status()
     root = ET.fromstring(r.content)
     items = []
