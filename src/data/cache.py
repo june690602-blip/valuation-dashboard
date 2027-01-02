@@ -181,6 +181,17 @@ def _is_fresh(path: Path, ttl_hours: float) -> bool:
     return path.exists() and (time.time() - path.stat().st_mtime) < ttl_hours * 3600
 
 
+def age_hours(name: str, *args, **kwargs) -> float | None:
+    """그 자료를 마지막으로 **새로 받은** 지 몇 시간인가. 받은 적이 없으면 None.
+
+    원천이 죽으면 `file_cache`는 묵은 것을 대신 준다 — 값만 봐서는 살아 있는지 알 수 없다.
+    """
+    key = _key(name, args, kwargs)
+    made = [p.stat().st_mtime for p in (CACHE_DIR / f"{key}.parquet", CACHE_DIR / f"{key}.json")
+            if p.exists()]
+    return (time.time() - max(made)) / 3600 if made else None
+
+
 def file_cache(name: str, ttl_hours: float = 24.0, validate=None):
     """함수 결과를 파일로 캐시하는 데코레이터. 반환형은 DataFrame 또는 json 직렬화 가능 객체.
 
@@ -190,34 +201,39 @@ def file_cache(name: str, ttl_hours: float = 24.0, validate=None):
     """
 
     def deco(fn):
+        def fresh_hit(pq: Path, js: Path):
+            """(맞았나, 값) — 살아 있고 검사를 통과하는 캐시."""
+            for path in (pq, js):
+                if _is_fresh(path, ttl_hours):
+                    cached = _load(path)
+                    if validate is None or validate(cached):
+                        return True, cached
+                    break  # 과거에 저장된 빈 캐시 → 무시하고 다시 받아온다
+            return False, None
+
         @wraps(fn)
         def wrapper(*args, **kwargs):
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
             key = _key(name, args, kwargs)
             pq, js = CACHE_DIR / f"{key}.parquet", CACHE_DIR / f"{key}.json"
-
-            def fresh_hit():
-                """(맞았나, 값) — 살아 있고 검사를 통과하는 캐시."""
-                for path in (pq, js):
-                    if _is_fresh(path, ttl_hours):
-                        cached = _load(path)
-                        if validate is None or validate(cached):
-                            return True, cached
-                        break  # 과거에 저장된 빈 캐시 → 무시하고 다시 받아온다
-                return False, None
-
-            hit, cached = fresh_hit()
+            hit, cached = fresh_hit(pq, js)
             if hit:
                 return cached
             # 여기부터가 '만들어야 하는' 경로다. 락을 잡고 **다시 확인한다** —
             # 기다리는 동안 앞선 호출자가 이미 채웠으면 그걸 쓰면 되고, 그것이
             # 이 락이 노리는 전부다(두 번 만들지 않는 것).
             with _lock_for(key):
-                hit, cached = fresh_hit()
+                hit, cached = fresh_hit(pq, js)
                 if hit:
                     return cached
                 return _build(fn, args, kwargs, pq, js, validate, name)
 
+        def cached_only(*args, **kwargs):
+            """받아 둔 것이 살아 있으면 그것, 없으면 None — **원천을 부르지 않는다.**"""
+            key = _key(name, args, kwargs)
+            return fresh_hit(CACHE_DIR / f"{key}.parquet", CACHE_DIR / f"{key}.json")[1]
+
+        wrapper.cached = cached_only
         return wrapper
 
     return deco

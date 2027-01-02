@@ -13,6 +13,11 @@
 > `requests.get`이 아니라 `src/data/http_client.py`로 보내세요**(윈도우 로컬 실측으로 50건 CPU 22초 → 0.2초).
 > 같은 Render 작업공간에 무료 웹서비스를 하나 더 만들면 월 시간 한도를 넘어 사이트가 멈춥니다.
 >
+> **바깥 자료가 끊기면 `자료끊김` 이슈가 열립니다**([ADR-0059](docs/adr/0059-notice-when-a-source-moves.md) ·
+> 매일 07:10), 클로드가 고친 브랜치를 그 이슈에 답니다. 손으로는 `python scripts/check_sources.py`.
+> 새 원천을 붙이면 그 파일의 `SOURCES`에 한 줄 넣으세요 — 안 넣으면 시험이 실패합니다.
+> 네이버 주소는 `src/data/routes.py`의 `Route`로 적고 **예비를 하나 이상** 두세요.
+>
 > **US 계수 문제는 끝났습니다** — 아래 ⏱ 절이 *"3~4일 지켜보자"*였는데, 재보니
 > **진단이 틀렸고 하루 만에 고쳐졌습니다**([ADR-0055](docs/adr/0055-the-budget-goes-to-whoever-has-no-backup.md)).
 >

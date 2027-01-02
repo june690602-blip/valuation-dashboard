@@ -730,9 +730,9 @@ def _company(d) -> dict | None:
         ov = fetch_company_overview(d.ticker)
         return {"summary": ov.get("summary"), "source": ov.get("source"),
                 "website": None, "employees": None}
-    from src.data.base import fetch_company_profile
-    prof = fetch_company_profile(d.yahoo_ticker)
-    return {"summary": prof.get("summary"), "source": "Yahoo Finance",
+    from src.data.info_source import fetch_profile
+    prof = fetch_profile(d.yahoo_ticker)
+    return {"summary": prof.get("summary"), "source": prof.get("source"),
             "website": prof.get("website"), "employees": prof.get("employees")}
 
 

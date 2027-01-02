@@ -228,7 +228,7 @@ def find_kr(query: str) -> pd.DataFrame:
     return part.sort_values("Marcap", ascending=False) if "Marcap" in part.columns else part
 
 
-@file_cache("kr_etf", ttl_hours=24 * 7)
+@file_cache("kr_etf", ttl_hours=24 * 7, validate=lambda df: len(df) > 0)   # 실패(빈 표)는 붙들지 않는다
 def get_kr_etf() -> pd.DataFrame:
     """국내 ETF 목록: Code, Name, MarCap(억원). 검색 자동완성용. 실패 시 빈 DF.
 

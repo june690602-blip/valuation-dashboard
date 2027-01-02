@@ -21,16 +21,28 @@ import time
 import pandas as pd
 import yfinance as yf
 
-from . import http_client
+from . import routes
 from .base import fetch_index_prices, fetch_prices, fetch_prices_raw
 from .models import ETFData
-from .naver import fetch_naver_fundamental
+from .naver import fetch_naver_fundamental, find_front_api, unwrap
 
-_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-_HEADERS_LIST = {**_HEADERS, "Referer": "https://finance.naver.com/"}
+ITEM_LIST = routes.Route("네이버 ETF 시세", (
+    "https://finance.naver.com/api/sise/etfItemList.nhn",
+    "https://finance.naver.com/api/sise/etfItemList.naver"),
+    lambda r: ((r.json() or {}).get("result") or {}).get("etfItemList") or None)
 
-_ITEM_LIST_URL = "https://finance.naver.com/api/sise/etfItemList.nhn"
-_ANALYSIS_URL = "https://m.stock.naver.com/api/stock/{code}/etfAnalysis"
+
+def _read_analysis(r) -> dict | None:
+    body = unwrap(r.json())
+    return body if body.get("itemName") else None
+
+
+ANALYSIS = routes.Route("네이버 ETF 상세", (
+    "https://m.stock.naver.com/api/stock/{code}/etfAnalysis",
+    "https://m.stock.naver.com/front-api/stock/domestic/etf/analysis?code={code}"),
+    _read_analysis,
+    routes.Hunt(("https://m.stock.naver.com/domestic/stock/069500/total",),
+                find_front_api("etf[\\w/-]*/analysis")), sample={"code": "069500"})
 
 _LIST_TTL_SEC = 300.0  # 5분 — etfItemList가 전체 ETF(~1,150개) 배열이라 무거움
 
@@ -132,9 +144,7 @@ def _fetch_etf_item_list() -> tuple[dict, str | None]:
     if _list_cache["items"] and (now - _list_cache["ts"]) < _LIST_TTL_SEC:
         return _list_cache["items"], None
     try:
-        r = http_client.get(_ITEM_LIST_URL, headers=_HEADERS_LIST, timeout=15)
-        r.raise_for_status()
-        items = ((r.json() or {}).get("result") or {}).get("etfItemList") or []
+        items = routes.fetch(ITEM_LIST) or []
         by_code = {str(it["itemcode"]): it for it in items if it.get("itemcode")}
         if not by_code:
             raise ValueError("빈 목록 응답")
@@ -317,10 +327,10 @@ def fetch_kr_etf(code: str) -> ETFData:
     # (시점이 하루 뒤처져 소스 A의 price와 짝지으면 괴리가 왜곡된다 — 모듈 docstring 참고).
     analysis: dict = {}
     try:
-        r = http_client.get(_ANALYSIS_URL.format(code=code), headers=_HEADERS, timeout=15)
-        r.raise_for_status()
-        analysis = r.json() or {}
+        analysis = routes.fetch(ANALYSIS, code=code) or {}
     except Exception:
+        pass
+    if not analysis:      # 오류든 '200인데 빈 값'이든 화면이 비는 것은 같다
         warnings.append("ETF 상세 지표(etfAnalysis) 조회에 실패했습니다 — 총보수·괴리율·섹터·"
                         "구성종목 등 다수 항목이 N/A로 표시됩니다.")
 
