@@ -234,6 +234,7 @@ class KrxListingRetryTests(unittest.TestCase):
             raise RuntimeError("Access Denied")
 
         with patch.object(universe, "KRX_RETRY_WAITS", (0.0, 0.0)), \
+             patch.object(universe, "_krx_listing_recent", return_value=None), \
              patch.dict(sys.modules, {"FinanceDataReader": type(
                  "fdr", (), {"StockListing": staticmethod(always_dead)})}):
             with self.assertRaises(RuntimeError) as ctx:

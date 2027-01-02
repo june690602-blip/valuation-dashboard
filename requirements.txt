@@ -1,6 +1,9 @@
 streamlit>=1.40
-yfinance>=0.2.50
-finance-datareader>=0.9.90
+# 바깥 자료를 긁는 두 부품은 **판을 못 박는다.** 안 박으면 배포할 때마다 저절로 바뀐다 —
+# 2027-01-02에 그렇게 들어온 새 판이 업종을 빈 채로 돌려줘 운영이 느려지고 피어가 사라졌다.
+# 올릴 때는 `python scripts/check_all.py`와 실제 종목 조회로 확인하고 올린다.
+yfinance==1.9.0
+finance-datareader==0.9.211
 plotly>=5.24
 pandas>=2.2
 numpy>=1.26

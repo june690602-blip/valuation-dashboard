@@ -134,7 +134,8 @@ class DataSourceErrorTests(unittest.TestCase):
                 UnboundLocalError("cannot access local variable 'r'")
             )
         )
-        with patch.dict(sys.modules, {"FinanceDataReader": fake_fdr}):
+        with patch.dict(sys.modules, {"FinanceDataReader": fake_fdr}), \
+                patch.object(universe, "_krx_listing_recent", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "KRX 종목 목록") as caught:
                 universe.get_kr_listing.__wrapped__()
 
