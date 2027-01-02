@@ -279,6 +279,9 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         u = urlparse(self.path)
+        if u.path == "/api/health":      # 매일 도는 자료 검사가 읽는다(scripts/check_sources.py)
+            from src.web import health
+            return self._send_json(health.snapshot())
         if u.path == "/api/analyze":
             q = parse_qs(u.query)
             market = (q.get("market", ["KR"])[0] or "KR").upper()

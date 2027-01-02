@@ -8,14 +8,41 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pandas as pd
+import requests
 
-from . import http_client
+from . import routes
 from .cache import file_cache
 
-_NAVER = "https://m.stock.naver.com/front-api/marketIndex"
-_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+def _rows(r) -> list | None:
+    """앞 통로는 `result`에 싸서, 뒤 둘은 목록 그대로 준다."""
+    body = r.json()
+    return (body if isinstance(body, list) else body.get("result")) or None
+
+
+PRICES = routes.Route("네이버 채권 시세", (
+    "https://m.stock.naver.com/front-api/marketIndex/prices"
+    "?category=bond&reutersCode={code}&page={page}&pageSize={size}",
+    "https://api.stock.naver.com/marketindex/bond/{code}/prices?page={page}&pageSize={size}",
+    "https://stock.naver.com/api/securityService/marketindex/bond/{code}/prices"
+    "?page={page}&pageSize={size}"), _rows)
+# 둘째 쪽부터는 빈 목록이 '여기까지'라는 정상 답이다.
+_MORE_PRICES = replace(PRICES, read=lambda r: _rows(r) or [])
+
+
+def _interest_rows(r) -> list | None:
+    body = r.json()
+    return (body if isinstance(body, list)
+            else (body.get("result") or {}).get("standardInterest")) or None
+
+
+POLICY_RATES = routes.Route("네이버 기준금리", (
+    "https://m.stock.naver.com/front-api/marketIndex/majors?category=bond",
+    "https://api.stock.naver.com/marketindex/standardInterest",
+    "https://stock.naver.com/api/securityService/marketindex/standardInterest"), _interest_rows)
 
 # 네이버 front-api가 한 요청에 돌려주는 최대 건수 — 실측(2026-07): pageSize 60까지 200,
 # 61 이상은 400. 예전엔 100을 요청해 매번 400을 맞고 10건짜리로 폴백해 페이지 수가 6배 많았다.
@@ -30,14 +57,12 @@ US_TENORS: tuple = ((1, "US1YT=RR"), (2, "US2YT=RR"), (3, "US3YT=RR"), (5, "US5Y
 
 def _naver_prices(code: str, page: int = 1, page_size: int = _MAX_PAGE_SIZE) -> list[dict]:
     """네이버 채권 일별 시세 1페이지. 요청한 pageSize가 거부되면 10건으로 축소 재시도."""
+    route = PRICES if page == 1 else _MORE_PRICES
     for ps in (page_size, 10):
-        r = http_client.get(f"{_NAVER}/prices", headers=_HEADERS, timeout=15,
-                            params={"category": "bond", "reutersCode": code,
-                                    "page": page, "pageSize": ps})
-        if r.status_code == 200:
-            return r.json().get("result") or []
-        if ps == 10:
-            break
+        try:
+            return routes.fetch(route, code=code, page=page, size=ps) or []
+        except requests.HTTPError:
+            continue
     return []
 
 
@@ -46,7 +71,7 @@ def _tenor_codes(market: str) -> tuple:
     return KR_TENORS if (market or "KR").upper() == "KR" else US_TENORS
 
 
-@file_cache("bond_curve_v2", ttl_hours=6)  # v2: 한·미 모두 네이버(전 만기) — FRED 제거
+@file_cache("bond_curve_v2", ttl_hours=6, validate=lambda df: len(df) > 0)  # v2: 한·미 모두 네이버(전 만기) — FRED 제거
 def fetch_yield_curve(market: str) -> pd.DataFrame:
     """수익률곡선 스냅샷: index=만기(년), columns=[yield(%), asof]. 실패 시 빈 DF.
 
@@ -93,7 +118,7 @@ def _naver_history_df(code: str, days: int) -> pd.DataFrame:
     return df.set_index("date").sort_index().tail(days)
 
 
-@file_cache("bond_history_v3", ttl_hours=6)  # v3: 한·미 모두 네이버(3년 대칭) — FRED 제거
+@file_cache("bond_history_v3", ttl_hours=6, validate=lambda df: len(df) > 0)  # v3: 한·미 모두 네이버(3년 대칭) — FRED 제거
 def fetch_yield_history(market: str, tenor_years: int, days: int = 780) -> pd.DataFrame:
     """일별 금리 시계열(오름차순): columns=[yield]. 한·미 모두 네이버 페이지 병렬.
 
@@ -124,21 +149,18 @@ def current_riskfree(market: str) -> tuple[float | None, str]:
         return None, ""
 
 
-@file_cache("policy_rates", ttl_hours=12)
+@file_cache("policy_rates", ttl_hours=12, validate=bool)   # 실패(빈 dict)는 붙들지 않는다
 def fetch_policy_rates() -> dict:
     """중앙은행 기준금리 {'한국은행': %, '미국 연준': %} — 실패 시 빈 dict."""
     try:
-        r = http_client.get(f"{_NAVER}/majors", headers=_HEADERS, timeout=15,
-                            params={"category": "bond"})
-        r.raise_for_status()
         out = {}
-        for it in (r.json().get("result", {}).get("standardInterest") or []):
+        for it in routes.fetch(POLICY_RATES) or []:
             name, price = it.get("name", ""), it.get("closePrice")
             if price is None:
                 continue
             if "한국" in name:
                 out["한국은행"] = float(price)
-            elif "미국" in name or "연방" in name:
+            elif "미국" in name:      # '연방'으로 잡으면 인도·호주·러시아까지 걸린다
                 out["미국 연준"] = float(price)
         return out
     except Exception:

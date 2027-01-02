@@ -1,0 +1,202 @@
+# 바깥 자료가 끊겼는지 매일 아침 받아 보고, 끊겼으면 알리고 고쳐 놓는다 (ADR-0059).
+#
+# 왜: 네이버가 기업개요 화면을 새 주소로 옮겼는데 응답이 200이라 아무 오류도 없었고, 화면에
+# 빈 칸만 남은 채 아무도 몰랐다. 의견 전달 서비스는 도메인째 사라졌는데도 그랬다.
+#
+#   check   받아 본다. 끊겼으면 무엇이 · 어느 화면에서 비는지 이슈를 연다. 고쳐지면 닫는다
+#   repair  클로드가 원인을 찾아 고치고 시험한다. **저장소에 쓸 권한이 없다**
+#   propose 고친 것을 브랜치로 올리고 이슈에 링크를 단다. main에는 사람이 합친다
+#
+# repair가 쓰기 권한을 못 갖는 이유: 남의 화면을 읽고 코드를 돌리는 단계라서다. 바꿀 수 있는
+# 파일도 propose가 따로 걸러 낸다.
+name: Sources
+
+on:
+  schedule:
+    - cron: "10 22 * * *"   # 한국시간 07:10. 정각을 피한 건 그때 CI가 몰려서다
+  workflow_dispatch:
+    inputs:
+      rehearse:
+        description: "연습 — 주소 하나를 일부러 망가뜨리고 고치는지 본다(이슈·브랜치를 만들지 않음)"
+        type: boolean
+        default: false
+  pull_request:             # 이 검사 자체를 고치는 PR에서는 러너에서도 도는지 본다
+    paths:
+      - scripts/check_sources.py
+      - .github/workflows/sources.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sources-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      repair: ${{ steps.decide.outputs.repair }}
+      issue: ${{ steps.issue.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Break one address on purpose
+        if: inputs.rehearse
+        run: sed -i 's#/company/c1010001.aspx#/company/gone.aspx#' src/data/naver.py
+
+      # 아직 배포하지 않은 코드(PR·연습)로는 운영 사이트를 재지 않는다.
+      - name: Check every external source
+        id: check
+        env:
+          FLAGS: ${{ (github.event_name == 'pull_request' || inputs.rehearse) && '--no-site' || '' }}
+        run: python scripts/check_sources.py $FLAGS --report report.md
+
+      # 설치가 깨져 검사까지 못 간 날도 알려야 한다 — 그래서 always()다.
+      - name: Open, update or close the issue
+        id: issue
+        if: always() && github.event_name != 'pull_request' && !inputs.rehearse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          OUTCOME: ${{ steps.check.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LABEL: 자료끊김
+        run: |
+          gh label create "$LABEL" --color B5643C --description "바깥 자료를 받지 못함(자동)" --force
+          open=$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = "success" ]; then
+            if [ -n "$open" ]; then gh issue close "$open" --comment "모두 다시 받아집니다. $RUN_URL"; fi
+            exit 0
+          fi
+          [ -s report.md ] || echo "검사가 끝까지 돌지 못했습니다(설치 실패 등)." > report.md
+          printf '\n[실행 기록](%s)\n' "$RUN_URL" >> report.md
+          if [ -n "$open" ]; then
+            gh issue edit "$open" --body-file report.md
+          else
+            open=$(gh issue create --title "바깥 자료가 끊겼습니다 — 화면 일부가 비어 있을 수 있습니다" \
+              --label "$LABEL" --assignee "$OWNER" --body-file report.md | grep -oE '[0-9]+$')
+          fi
+          echo "number=$open" >> "$GITHUB_OUTPUT"
+
+      # 같은 일로 구독을 매일 쓰지 않는다 — 이슈 하나에 세 번까지만 고쳐 본다.
+      - name: Decide whether to repair
+        id: decide
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ steps.issue.outputs.number }}
+        run: |
+          tried=0
+          if [ -n "$ISSUE" ]; then
+            tried=$(gh issue view "$ISSUE" --json comments --jq '[.comments[] | select(.body | startswith("## 자동 수리"))] | length')
+          fi
+          [ -s report.md ] && [ "$tried" -lt 3 ] && echo "repair=yes" >> "$GITHUB_OUTPUT" || true
+
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.decide.outputs.repair == 'yes'
+        with:
+          name: report
+          path: report.md
+
+  repair:
+    needs: check
+    if: always() && needs.check.outputs.repair == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: report
+      - name: Break the same address
+        if: inputs.rehearse
+        run: |
+          sed -i 's#/company/c1010001.aspx#/company/gone.aspx#' src/data/naver.py
+          git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -qam "연습용으로 망가뜨림"
+
+      - name: Find the cause and fix it
+        uses: anthropics/claude-code-action@v1
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"   # 돌리는 명령이 토큰을 못 보게 한다
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}       # 읽기 권한뿐이다
+          prompt: ".github/repair-prompt.md를 읽고 그대로 하라."
+          claude_args: |
+            --max-turns 80
+            --allowedTools "Read,Edit,Write,Grep,Glob,Bash(python:*),Bash(curl:*),Bash(git diff:*),Bash(git status:*)"
+
+      - name: Verify what came out
+        run: |
+          [ -s fix.md ] || { echo "설명(fix.md)이 없다"; exit 1; }
+          python -m pip install -q -r requirements.txt
+          python -m unittest discover -s tests
+          python scripts/check_sources.py --no-site --report after.md || echo "STILL_BROKEN=1" >> "$GITHUB_ENV"
+          mkdir -p out && cp fix.md out/ && rm -f fix.md report.md after.md
+          git add -A -- . ':!out' && git diff --cached --binary > out/fix.patch
+          echo "STILL_BROKEN=${STILL_BROKEN:-0}"; git diff --cached --stat
+          cat out/fix.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fix
+          path: out/
+
+  propose:
+    needs: [check, repair]
+    if: always() && needs.repair.result != 'skipped' && !inputs.rehearse
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ needs.check.outputs.issue }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: needs.repair.result == 'success'
+        with:
+          name: fix
+          path: fix
+      - name: Push the fix on its own branch and tell the issue
+        run: |
+          say() { printf '## 자동 수리\n\n%s\n\n[실행 기록](%s)\n' "$1" "$RUN_URL" > say.md; gh issue comment "$ISSUE" --body-file say.md; }
+          if [ ! -s fix/fix.md ]; then say "스스로 고치지 못했습니다. 사람이 봐야 합니다."; exit 0; fi
+          if [ ! -s fix/fix.patch ]; then say "$(cat fix/fix.md)"; exit 0; fi
+          git apply --index fix/fix.patch
+          outside=$(git diff --cached --name-only | grep -vE '^(src/data/|tests/|scripts/check_sources\.py$|requirements\.txt$)' || true)
+          if [ -n "$outside" ]; then say "고치려면 정해진 곳 밖을 바꿔야 해서 멈췄습니다: $outside"; exit 0; fi
+          branch="auto-fix/sources-$(date -u +%Y%m%d-%H%M)"
+          git switch -c "$branch"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "fix(data): 끊긴 바깥 자료를 고친다 (자동 수리 · #$ISSUE)"
+          git push -q origin "$branch"
+          say "$(cat fix/fix.md)
+
+          **고친 것을 올려 두었습니다.** [여기를 눌러 확인하고 합치기](https://github.com/$GH_REPO/compare/main...$branch?expand=1)"
