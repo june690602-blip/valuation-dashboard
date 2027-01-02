@@ -8,6 +8,11 @@
 > 열려 있는 일감: `docs/HANDOFF-AXES.md`의 **D-6단계(GP/A)** — 선택 사항입니다.
 > 그리고 ADR-0054가 남긴 **미국의 '적정 수준' 버킷 들여다보기**(사전등록 먼저).
 >
+> **⚠ 서버는 Render 무료 요금제로 돕니다**([ADR-0058](docs/adr/0058-the-free-plan-and-what-it-needed.md)) —
+> CPU가 0.1개라 무거운 계산을 요청 안에 넣으면 그대로 대기가 됩니다. **바깥 요청은
+> `requests.get`이 아니라 `src/data/http_client.py`로 보내세요**(CPU 차이가 100배입니다).
+> 같은 Render 작업공간에 무료 웹서비스를 하나 더 만들면 월 시간 한도를 넘어 사이트가 멈춥니다.
+>
 > **US 계수 문제는 끝났습니다** — 아래 ⏱ 절이 *"3~4일 지켜보자"*였는데, 재보니
 > **진단이 틀렸고 하루 만에 고쳐졌습니다**([ADR-0055](docs/adr/0055-the-budget-goes-to-whoever-has-no-backup.md)).
 >
@@ -568,8 +573,10 @@ Streamlit(`app.py`). 두 프런트 모두 같은 분석 엔진(`src/analysis`)�
   `kr_shares.py`(한국 주당 분모 — 전 클래스 유통주식수·발행주식수 · ADR-0057),
   `naver.py`, `news.py`, `gemini.py`(AI), `kr_provider.py`/`us_provider.py`,
   `parallel.py`(서로 모르는 호출을 겹치는 `gather` · ADR-0045),
+  `http_client.py`(바깥 요청 — 인증서 목록을 한 번만 읽는다 · ADR-0058),
   `cache.py`(파일 캐시 + `single_flight_memo` — **같은 것을 동시에 두 번 만들지 않는다** · ADR-0047).
-- `src/web/` — `serialize.py`(분석 결과 → 프런트 JSON), `prewarm.py`(예열 목록과 동작 · ADR-0048).
+- `src/web/` — `serialize.py`(분석 결과 → 프런트 JSON), `prewarm.py`(예열 목록과 동작 · ADR-0048),
+  `keep_awake.py`(무료 서버가 잠들지 않게 · ADR-0058).
   **쇼케이스 목록은 여기 한 벌뿐입니다** — `scripts/prewarm_cache.py`는 그 얇은 CLI이고,
   테스트가 스크립트에 목록이 되살아나는 것을 막습니다.
 - `src/analysis/` — **순수 함수**로 작성(입력=CompanyData, 부작용 없음). `indicators.py`, `scoring.py`,

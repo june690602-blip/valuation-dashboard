@@ -68,3 +68,4 @@
 | [0055](0055-the-budget-goes-to-whoever-has-no-backup.md) | 야후 예산은 받쳐 줄 것이 없는 쪽에 먼저 준다 — 진단 셋이 전부 틀렸었다 | 채택됨 |
 | [0057](0057-numerator-and-denominator-look-at-the-same-side.md) | 분자와 분모는 같은 쪽을 본다 — 한국 순이익은 지배주주 몫, 주당 분모는 전 클래스 주식수 | 채택됨 |
 | [0056](0056-the-predictive-power-was-price-to-book.md) | 판정의 예측력은 1/PBR의 것이었다 — 그리고 '5년에서 무너진다'는 자의 인공물이었다 (ADR-0028·0029 보완·정정) | 채택됨 |
+| [0058](0058-the-free-plan-and-what-it-needed.md) | 서버를 무료 요금제로 옮긴다 — 막던 것은 CPU가 아니라 인증서 목록이었다 | 채택됨 |

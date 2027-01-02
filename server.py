@@ -622,6 +622,8 @@ def main():
     print(f"  API 예: http://localhost:{port}/api/analyze?market=KR&query=035420")
     print("  (Ctrl+C 로 종료)")
     _warm_cache()
+    from src.web import keep_awake
+    keep_awake.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

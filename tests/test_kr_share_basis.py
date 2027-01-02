@@ -113,7 +113,7 @@ class GetShareTotalsTests(unittest.TestCase):
         clock = mock.Mock(**{"date.today.return_value": mock.Mock(year=2026)})
         with mock.patch.object(ks, "get_api_key", return_value="k"), \
                 mock.patch.object(ks, "get_corp_code_map", return_value=cmap), \
-                mock.patch.object(ks.requests, "get", side_effect=fake_get), \
+                mock.patch.object(ks.http_client, "get", side_effect=fake_get), \
                 mock.patch.object(ks, "_dt", clock):
             rows = ks._share_totals.__wrapped__("000660")
         self.assertEqual(calls, ["2025", "2024"])

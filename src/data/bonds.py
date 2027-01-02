@@ -10,8 +10,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
-import requests
 
+from . import http_client
 from .cache import file_cache
 
 _NAVER = "https://m.stock.naver.com/front-api/marketIndex"
@@ -31,9 +31,9 @@ US_TENORS: tuple = ((1, "US1YT=RR"), (2, "US2YT=RR"), (3, "US3YT=RR"), (5, "US5Y
 def _naver_prices(code: str, page: int = 1, page_size: int = _MAX_PAGE_SIZE) -> list[dict]:
     """네이버 채권 일별 시세 1페이지. 요청한 pageSize가 거부되면 10건으로 축소 재시도."""
     for ps in (page_size, 10):
-        r = requests.get(f"{_NAVER}/prices", headers=_HEADERS, timeout=15,
-                         params={"category": "bond", "reutersCode": code,
-                                 "page": page, "pageSize": ps})
+        r = http_client.get(f"{_NAVER}/prices", headers=_HEADERS, timeout=15,
+                            params={"category": "bond", "reutersCode": code,
+                                    "page": page, "pageSize": ps})
         if r.status_code == 200:
             return r.json().get("result") or []
         if ps == 10:
@@ -128,8 +128,8 @@ def current_riskfree(market: str) -> tuple[float | None, str]:
 def fetch_policy_rates() -> dict:
     """중앙은행 기준금리 {'한국은행': %, '미국 연준': %} — 실패 시 빈 dict."""
     try:
-        r = requests.get(f"{_NAVER}/majors", headers=_HEADERS, timeout=15,
-                         params={"category": "bond"})
+        r = http_client.get(f"{_NAVER}/majors", headers=_HEADERS, timeout=15,
+                            params={"category": "bond"})
         r.raise_for_status()
         out = {}
         for it in (r.json().get("result", {}).get("standardInterest") or []):

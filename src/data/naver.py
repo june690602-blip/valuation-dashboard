@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import re
 
-import requests
-
+from . import http_client
 from .cache import file_cache
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -50,7 +49,7 @@ def fetch_company_overview(code: str) -> dict:
     import html as _html
 
     url = f"https://finance.naver.com/item/main.naver?code={code}"
-    r = requests.get(url, headers=_HEADERS, timeout=15)
+    r = http_client.get(url, headers=_HEADERS, timeout=15)
     r.raise_for_status()
     m = re.search(r'id="summary_info".*?</div>', r.text, re.S)
     if not m:
@@ -66,7 +65,7 @@ def fetch_company_overview(code: str) -> dict:
 def fetch_naver_fundamental(code: str) -> dict:
     """종목 하나의 네이버 공시 지표 + FnGuide 컨센서스. 실패 시 예외 → 호출부에서 폴백."""
     url = f"https://m.stock.naver.com/api/stock/{code}/integration"
-    r = requests.get(url, headers=_HEADERS, timeout=15)
+    r = http_client.get(url, headers=_HEADERS, timeout=15)
     r.raise_for_status()
     j = r.json()
     infos = {i.get("code"): i.get("value") for i in j.get("totalInfos", [])}
