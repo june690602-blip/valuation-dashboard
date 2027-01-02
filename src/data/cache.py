@@ -181,6 +181,17 @@ def _is_fresh(path: Path, ttl_hours: float) -> bool:
     return path.exists() and (time.time() - path.stat().st_mtime) < ttl_hours * 3600
 
 
+def age_hours(name: str, *args, **kwargs) -> float | None:
+    """그 자료를 마지막으로 **새로 받은** 지 몇 시간인가. 받은 적이 없으면 None.
+
+    원천이 죽으면 `file_cache`는 묵은 것을 대신 준다 — 값만 봐서는 살아 있는지 알 수 없다.
+    """
+    key = _key(name, args, kwargs)
+    made = [p.stat().st_mtime for p in (CACHE_DIR / f"{key}.parquet", CACHE_DIR / f"{key}.json")
+            if p.exists()]
+    return (time.time() - max(made)) / 3600 if made else None
+
+
 def file_cache(name: str, ttl_hours: float = 24.0, validate=None):
     """함수 결과를 파일로 캐시하는 데코레이터. 반환형은 DataFrame 또는 json 직렬화 가능 객체.
 

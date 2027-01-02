@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 from src.data import (  # noqa: E402 — 경로를 먼저 건다
     base, bonds, gemini, http_client, kr_etf_provider, naver, naver_us, news, opendart, routes,
     universe, universe_multiples)
+from src.web import health  # noqa: E402
 
 OK, BAD = "[확인]", "[끊김]"
 SITE = "https://valuation-dashboard.com"
@@ -120,7 +121,7 @@ def _naver_etf_detail() -> str:
     return f"총보수 {need(got.get('totalFee'), '총보수가 비었음')}"
 
 
-def every_address(route: routes.Route, fill: dict) -> str:
+def every_address(route: routes.Route) -> str:
     """적어 둔 주소를 **하나씩** 부른다 — 화면은 되더라도 예비가 죽었으면 알린다.
 
     죽은 것이 있으면 원천의 화면에서 새 주소를 찾아 함께 적는다. 사람이든 자동 수리든
@@ -130,20 +131,15 @@ def every_address(route: routes.Route, fill: dict) -> str:
     for number, template in enumerate(route.templates, 1):
         alone = replace(route, name=f"{route.name} {number}번", templates=(template,), hunt=None)
         try:
-            need(routes.fetch(alone, **fill), "비었음")
+            need(routes.fetch(alone, **route.sample), "비었음")
         except Exception as exc:  # noqa: BLE001
             dead.append((template, f"{number}번({urlsplit(template).hostname}) {type(exc).__name__}"))
     if not dead:
         return f"주소 {len(route.templates)}곳 모두 살아 있음"
     message = "죽은 주소: " + ", ".join(why for _, why in dead)
     if route.hunt:
-        seek = replace(route, name=f"{route.name} 탐색", templates=tuple(t for t, _ in dead))
-        try:
-            routes.fetch(seek, **fill)
-        except Exception:  # noqa: BLE001 — 못 찾은 것은 아래 문구가 말한다
-            pass
-        new = routes.found().get(seek.name)
-        message += f" · 새 주소: {new}" if new and new not in route.templates else ""
+        new = routes.find_new(replace(route, name=f"{route.name} 탐색"))
+        message += f" · 새 주소: {new}" if new else ""
     raise ValueError(message)
 
 
@@ -216,11 +212,15 @@ def _site() -> str:
     """
     state = http_client.get(f"{SITE}/api/health", timeout=120)
     state.raise_for_status()
-    if not state.json().get("kr_listing"):
+    state = state.json()
+    if not state.get("kr_listing"):
         raise ValueError("운영 서버가 KRX 상장목록(업종·시총)을 받지 못함")
+    if state.get("blocked"):
+        raise ValueError("운영 서버만 못 받는 자료: " + ", ".join(state["blocked"]))
     seen = [_site_stock("KR", "005930"), _site_stock("US", "KO")]
-    if state.json().get("yahoo_info_paused"):
+    if state.get("yahoo_info_paused"):
         seen.append("야후 지표가 운영 서버를 막아 네이버로 대신하는 중")
+    seen += [f"스스로 찾은 주소로 버티는 중: {url}" for url in state.get("found_addresses", {}).values()]
     return " · ".join(seen)
 
 
@@ -235,11 +235,7 @@ def _site_stock(market: str, query: str) -> str:
     return f"{got['meta']['name']} {r.elapsed.total_seconds():.1f}초"
 
 
-ROUTES = ((naver.FUNDAMENTAL, {"code": "005930"}), (naver.OVERVIEW, {"code": "005930"}),
-          (kr_etf_provider.ANALYSIS, {"code": "069500"}), (kr_etf_provider.ITEM_LIST, {}),
-          (bonds.PRICES, {"code": "KR10YT=RR", "page": 1, "size": 10}), (bonds.POLICY_RATES, {}),
-          (naver_us.BASIC, {"code": "AAPL.O"}), (naver_us.EXTRA, {"code": "AAPL.O"}))
-
+SERVER_ONLY = "운영 서버 쪽 문제라 코드로 고칠 수 없습니다 — 사람이 봐야 합니다."
 OUR_SITE = Source("우리 사이트", "사이트 전체", _site)
 SOURCES = (
     OUR_SITE,
@@ -269,7 +265,7 @@ SOURCES = (
     Source("Gemini", "AI 해설 · 업종 분류", _gemini),
     Source("회귀 계수", "판정 ①⑤(가중의 77%)", _coefficients),
     *(Source(f"{route.name} 주소", "예비 주소 점검 — 화면은 아직 나올 수 있음",
-             lambda route=route, fill=fill: every_address(route, fill)) for route, fill in ROUTES),
+             lambda route=route: every_address(route)) for route in health.ROUTES),
 )
 
 # 검사하지 않는 주소와 그 까닭. 까닭을 적지 못하면 여기 넣지 말고 SOURCES에 넣을 것.
@@ -339,6 +335,8 @@ def report(results: list[Result], moved: set[str]) -> str:
         lines += ["세 번씩 시도했는데 받지 못했습니다. 화면의 그 자리가 비어 있을 수 있습니다.", "",
                   "| 끊긴 자료 | 비는 화면 | 이유 |", "|---|---|---|"]
         lines += [f"| {r.name} | {r.screen} | {r.detail} |" for r in broken]
+    if [r.name for r in broken] == [OUR_SITE.name] and not moved:
+        lines += ["", SERVER_ONLY]
     if moved:
         lines += ["", "주소가 옮겨지는 중입니다(아직 되더라도 곧 끊길 수 있습니다):"]
         lines += [f"- {m}" for m in sorted(moved)]

@@ -4,11 +4,12 @@
 # 빈 칸만 남은 채 아무도 몰랐다. 의견 전달 서비스는 도메인째 사라졌는데도 그랬다.
 #
 #   check   받아 본다. 끊겼으면 무엇이 · 어느 화면에서 비는지 이슈를 연다. 고쳐지면 닫는다
-#   repair  클로드가 원인을 찾아 고치고 시험한다. **저장소에 쓸 권한이 없다**
+#   repair  클로드가 원인을 찾아 고친다. **저장소에 쓸 권한이 없다**
+#   verify  고친 코드를 새 컴퓨터에서 시험한다. 권한도 비밀 값도 없다
 #   propose 고친 것을 브랜치로 올리고 이슈에 링크를 단다. main에는 사람이 합친다
 #
-# repair가 쓰기 권한을 못 갖는 이유: 남의 화면을 읽고 코드를 돌리는 단계라서다. 바꿀 수 있는
-# 파일도 propose가 따로 걸러 낸다.
+# 넷으로 나눈 이유: repair는 남의 화면을 읽는다 — 거기 적힌 말에 속을 수 있다고 보고, 토큰이 있는
+# 곳과 고친 코드가 도는 곳과 저장소에 쓰는 곳을 떼어 놓았다.
 name: Sources
 
 on:
@@ -17,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       rehearse:
-        description: "연습 — 주소 하나를 일부러 망가뜨리고 고치는지 본다(이슈·브랜치를 만들지 않음)"
+        description: "연습 — 주소 하나를 일부러 망가뜨리고 고치는지 끝까지 본다(이슈·브랜치를 만들지 않음)"
         type: boolean
         default: false
   pull_request:             # 이 검사 자체를 고치는 PR에서는 러너에서도 도는지 본다
@@ -53,7 +54,7 @@ jobs:
 
       - name: Break one address on purpose
         if: inputs.rehearse
-        run: sed -i 's#/company/c1010001.aspx#/company/gone.aspx#' src/data/naver.py
+        run: bash .github/rehearse-break.sh
 
       # 아직 배포하지 않은 코드(PR·연습)로는 운영 사이트를 재지 않는다.
       - name: Check every external source
@@ -90,20 +91,23 @@ jobs:
           fi
           echo "number=$open" >> "$GITHUB_OUTPUT"
 
-      # 같은 일로 구독을 매일 쓰지 않는다 — 이슈 하나에 세 번까지만 고쳐 본다.
+      # 같은 일로 구독을 매일 쓰지 않는다 — 이레에 세 번까지만 고쳐 본다. 이슈는 누구나 댓글을
+      # 달 수 있으므로 봇이 쓴 것만 센다.
       - name: Decide whether to repair
         id: decide
         if: failure() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          ISSUE: ${{ steps.issue.outputs.number }}
+          REHEARSE: ${{ inputs.rehearse }}
         run: |
-          tried=0
-          if [ -n "$ISSUE" ]; then
-            tried=$(gh issue view "$ISSUE" --json comments --jq '[.comments[] | select(.body | startswith("## 자동 수리"))] | length')
-          fi
-          [ -s report.md ] && [ "$tried" -lt 3 ] && echo "repair=yes" >> "$GITHUB_OUTPUT" || true
+          [ -s report.md ] || exit 0
+          if grep -q "운영 서버 쪽 문제라 코드로 고칠 수 없습니다" report.md; then echo "서버 쪽 문제 — 고치지 않는다"; exit 0; fi
+          since=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          tried=$(gh issue list --label 자료끊김 --state all --limit 20 --json comments --jq \
+            "[.[].comments[] | select(.author.login == \"github-actions\" and (.body | startswith(\"## 자동 수리\")) and .createdAt > \"$since\")] | length")
+          echo "이레 동안 고쳐 본 횟수: $tried"
+          if [ "$REHEARSE" = "true" ] || [ "$tried" -lt 3 ]; then echo "repair=yes" >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/upload-artifact@v4
         if: failure() && steps.decide.outputs.repair == 'yes'
@@ -133,9 +137,14 @@ jobs:
           name: report
       - name: Break the same address
         if: inputs.rehearse
+        run: bash .github/rehearse-break.sh
+
+      # 아래 SUBPROCESS_ENV_SCRUB은 이 부품이 없으면 클로드를 시작하자마자 끝낸다(러너에는 없다).
+      - name: Install the sandbox
         run: |
-          sed -i 's#/company/c1010001.aspx#/company/gone.aspx#' src/data/naver.py
-          git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -qam "연습용으로 망가뜨림"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Find the cause and fix it
         uses: anthropics/claude-code-action@v1
@@ -149,24 +158,62 @@ jobs:
             --max-turns 80
             --allowedTools "Read,Edit,Write,Grep,Glob,Bash(python:*),Bash(curl:*),Bash(git diff:*),Bash(git status:*)"
 
-      - name: Verify what came out
+      # 바꿔도 되는 곳만 담는다. 공개 저장소의 아티팩트는 누구나 받을 수 있다 — 토큰이 섞였으면 멈춘다.
+      - name: Collect the change
         run: |
           [ -s fix.md ] || { echo "설명(fix.md)이 없다"; exit 1; }
-          python -m pip install -q -r requirements.txt
-          python -m unittest discover -s tests
-          python scripts/check_sources.py --no-site --report after.md || echo "STILL_BROKEN=1" >> "$GITHUB_ENV"
-          mkdir -p out && cp fix.md out/ && rm -f fix.md report.md after.md
-          git add -A -- . ':!out' && git diff --cached --binary > out/fix.patch
-          echo "STILL_BROKEN=${STILL_BROKEN:-0}"; git diff --cached --stat
+          mkdir -p out && mv fix.md out/
+          git add -A -- src/data tests scripts/check_sources.py requirements.txt
+          git diff --cached --binary --no-renames > out/fix.patch
+          git diff --cached --stat; git status --short
+          if grep -rqE 'sk-ant-|gh[pos]_[A-Za-z0-9]{20}' out; then echo "비밀 값처럼 보이는 것이 섞였다"; exit 1; fi
           cat out/fix.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: fix
           path: out/
 
-  propose:
+  verify:
     needs: [check, repair]
-    if: always() && needs.repair.result != 'skipped' && !inputs.rehearse
+    if: always() && needs.repair.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tests: ${{ steps.tests.outcome }}
+      sources: ${{ steps.sources.outcome }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Break the same address
+        if: inputs.rehearse
+        run: bash .github/rehearse-break.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: fix
+          path: fix
+      - name: Apply the change
+        run: |
+          [ ! -s fix/fix.patch ] || git apply fix/fix.patch
+          python -m pip install -r requirements.txt
+      - name: Run every test
+        id: tests
+        continue-on-error: true
+        run: python -m unittest discover -s tests
+      - name: Check every source again
+        id: sources
+        continue-on-error: true
+        run: python scripts/check_sources.py --no-site
+
+  propose:
+    needs: [check, repair, verify]
+    if: always() && needs.repair.result != 'skipped' && needs.repair.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -176,9 +223,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       ISSUE: ${{ needs.check.outputs.issue }}
+      TESTS: ${{ needs.verify.outputs.tests }}
+      SOURCES: ${{ needs.verify.outputs.sources }}
+      REHEARSE: ${{ inputs.rehearse }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
+      - name: Break the same address
+        if: inputs.rehearse
+        run: bash .github/rehearse-break.sh
       - uses: actions/download-artifact@v4
         if: needs.repair.result == 'success'
         with:
@@ -186,17 +239,30 @@ jobs:
           path: fix
       - name: Push the fix on its own branch and tell the issue
         run: |
-          say() { printf '## 자동 수리\n\n%s\n\n[실행 기록](%s)\n' "$1" "$RUN_URL" > say.md; gh issue comment "$ISSUE" --body-file say.md; }
+          say() {
+            printf '## 자동 수리\n\n%s\n\n[실행 기록](%s)\n' "$1" "$RUN_URL" > say.md
+            cat say.md >> "$GITHUB_STEP_SUMMARY"
+            [ "$REHEARSE" = "true" ] || gh issue comment "$ISSUE" --body-file say.md
+          }
           if [ ! -s fix/fix.md ]; then say "스스로 고치지 못했습니다. 사람이 봐야 합니다."; exit 0; fi
           if [ ! -s fix/fix.patch ]; then say "$(cat fix/fix.md)"; exit 0; fi
+          if [ "$TESTS" != "success" ]; then
+            say "고쳐 봤지만 시험을 통과하지 못해 올리지 않았습니다. 사람이 봐야 합니다.
+
+          $(cat fix/fix.md)"; exit 0
+          fi
           git apply --index fix/fix.patch
-          outside=$(git diff --cached --name-only | grep -vE '^(src/data/|tests/|scripts/check_sources\.py$|requirements\.txt$)' || true)
+          outside=$(git diff --cached --name-only --no-renames | grep -vE '^(src/data/|tests/|scripts/check_sources\.py$|requirements\.txt$)' || true)
           if [ -n "$outside" ]; then say "고치려면 정해진 곳 밖을 바꿔야 해서 멈췄습니다: $outside"; exit 0; fi
+          if [ "$SOURCES" = "success" ]; then state="시험을 통과했고 자료도 모두 다시 받아집니다."
+          else state="시험은 통과했지만 **아직 끊긴 자료가 남아 있습니다.** 아래 설명을 보고 판단해 주세요."; fi
           branch="auto-fix/sources-$(date -u +%Y%m%d-%H%M)"
           git switch -c "$branch"
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "fix(data): 끊긴 바깥 자료를 고친다 (자동 수리 · #$ISSUE)"
-          git push -q origin "$branch"
-          say "$(cat fix/fix.md)
+            commit -q -m "fix(data): 끊긴 바깥 자료를 고친다 (자동 수리)"
+          if [ "$REHEARSE" = "true" ]; then git push --dry-run origin "$branch"; else git push -q origin "$branch"; fi
+          say "$state
 
-          **고친 것을 올려 두었습니다.** [여기를 눌러 확인하고 합치기](https://github.com/$GH_REPO/compare/main...$branch?expand=1)"
+          $(cat fix/fix.md)
+
+          [여기를 눌러 확인하고 합치기](https://github.com/$GH_REPO/compare/main...$branch?expand=1)"

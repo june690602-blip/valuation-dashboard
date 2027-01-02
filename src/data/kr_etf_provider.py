@@ -42,7 +42,7 @@ ANALYSIS = routes.Route("네이버 ETF 상세", (
     "https://m.stock.naver.com/front-api/stock/domestic/etf/analysis?code={code}"),
     _read_analysis,
     routes.Hunt(("https://m.stock.naver.com/domestic/stock/069500/total",),
-                find_front_api("etf[\\w/-]*/analysis")))
+                find_front_api("etf[\\w/-]*/analysis")), sample={"code": "069500"})
 
 _LIST_TTL_SEC = 300.0  # 5분 — etfItemList가 전체 ETF(~1,150개) 배열이라 무거움
 
@@ -329,6 +329,8 @@ def fetch_kr_etf(code: str) -> ETFData:
     try:
         analysis = routes.fetch(ANALYSIS, code=code) or {}
     except Exception:
+        pass
+    if not analysis:      # 오류든 '200인데 빈 값'이든 화면이 비는 것은 같다
         warnings.append("ETF 상세 지표(etfAnalysis) 조회에 실패했습니다 — 총보수·괴리율·섹터·"
                         "구성종목 등 다수 항목이 N/A로 표시됩니다.")
 

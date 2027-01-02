@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -119,6 +120,50 @@ class PolicyRateTests(FreshRoutes):
                              {"미국 연준": 4.25, "한국은행": 3.25})
 
 
+class BondHistoryTests(FreshRoutes):
+    def test_keeps_three_years_when_the_first_address_goes_blank(self):
+        """첫 주소가 '200인데 빈 값'이면 첫 쪽만 예비로 가고 나머지 쪽은 빈 채로 끝났다."""
+        import pandas as pd
+
+        def get(url, **_):
+            if "front-api" in url:
+                time.sleep(0.05 if "page=1&" in url else 0)      # 첫 쪽이 늦게 끝나는 날
+                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"result": []})
+            number = int(url.split("page=")[1].split("&")[0])
+            days = pd.date_range("2020-01-01", periods=1000)[(number - 1) * 60:number * 60]
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: [
+                {"localTradedAt": str(d), "closePrice": "3.1"} for d in days])
+        with patch.object(routes.http_client, "get", side_effect=get):
+            self.assertEqual(len(bonds._naver_history_df("KR10YT=RR", 780)), 780)
+
+
+class HealthTests(FreshRoutes):
+    """밖에서는 멀쩡한데 **운영 서버만 막힌 것**은 그 서버가 직접 불러 봐야 안다."""
+
+    def ask(self, **kw):
+        from src.web import health
+        health._probe.cache_clear()
+        self.addCleanup(health._probe.cache_clear)
+        with patch.object(health.universe, "get_kr_listing", return_value=None), \
+                patch.object(health.universe, "_kr_listing_usable", return_value=True), \
+                patch.object(health.cache, "age_hours", return_value=kw.get("age", 1.0)), \
+                patch.object(health.routes, "fetch", side_effect=kw.get("fetch", lambda r, **_: "값")):
+            return health.snapshot()
+
+    def test_names_the_blocked_source(self):
+        def fetch(route, **_):
+            if route is naver.OVERVIEW:
+                raise requests.HTTPError("403")
+            return "값"
+        self.assertEqual(self.ask(fetch=fetch)["blocked"], ["네이버 기업개요"])
+        self.assertEqual(self.ask()["blocked"], [])
+
+    def test_an_old_listing_is_not_called_healthy(self):
+        """막히면 묵은 목록을 대신 준다 — 그걸 보고 '정상'이라 하면 안 된다."""
+        self.assertFalse(self.ask(age=60.0)["kr_listing"])
+        self.assertTrue(self.ask(age=20.0)["kr_listing"])
+
+
 class AddressTests(FreshRoutes):
     ROUTE = routes.Route("시험", ("https://a.naver.com/", "https://b.naver.com/"),
                          lambda r: r.text or None)
@@ -129,11 +174,11 @@ class AddressTests(FreshRoutes):
             return _page("값") if "a.naver" in url else _page(status=404)
         with patch.object(routes.http_client, "get", side_effect=get):
             with self.assertRaisesRegex(ValueError, "b.naver.com"):
-                cs.every_address(self.ROUTE, {})
+                cs.every_address(self.ROUTE)
 
     def test_all_alive(self):
         with patch.object(routes.http_client, "get", return_value=_page("값")):
-            self.assertIn("2곳", cs.every_address(self.ROUTE, {}))
+            self.assertIn("2곳", cs.every_address(self.ROUTE))
 
 
 class RunnerTests(unittest.TestCase):
@@ -169,6 +214,13 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("네이버 기업개요", text)
         self.assertIn("종목 화면 · 기업 소개", text)
         self.assertIn("a → b", text)
+
+    def test_a_server_only_problem_says_it_is_not_repairable(self):
+        """코드로 고칠 수 없는 일에 자동 수리를 돌리면 구독만 쓴다 — 워크플로가 이 글을 본다."""
+        site = cs.Result(cs.OUR_SITE.name, "사이트 전체", False, "정지됨")
+        other = cs.Result("네이버 기업개요", "기업 소개", False, "비었음")
+        self.assertIn(cs.SERVER_ONLY, cs.report([site], set()))
+        self.assertNotIn(cs.SERVER_ONLY, cs.report([site, other], set()))
 
     def test_every_source_says_what_it_feeds(self):
         names = [s.name for s in cs.SOURCES]

@@ -28,7 +28,7 @@ PRICES = routes.Route("네이버 채권 시세", (
     "?category=bond&reutersCode={code}&page={page}&pageSize={size}",
     "https://api.stock.naver.com/marketindex/bond/{code}/prices?page={page}&pageSize={size}",
     "https://stock.naver.com/api/securityService/marketindex/bond/{code}/prices"
-    "?page={page}&pageSize={size}"), _rows)
+    "?page={page}&pageSize={size}"), _rows, sample={"code": "KR10YT=RR", "page": 1, "size": 10})
 # 둘째 쪽부터는 빈 목록이 '여기까지'라는 정상 답이다.
 _MORE_PRICES = replace(PRICES, read=lambda r: _rows(r) or [])
 
@@ -102,10 +102,13 @@ def _naver_history_df(code: str, days: int) -> pd.DataFrame:
     per = _MAX_PAGE_SIZE
     max_pages = min(days // per + 2, 16)
     recs: list[tuple] = []
+    # 첫 쪽이 '어느 주소가 살아 있나'를 정한다. 함께 부르면 둘째 쪽부터는 죽은 주소의 빈 답을
+    # '여기까지'로 읽어 3년치가 60일로 잘린다.
+    first = _naver_prices(code, page=1, page_size=per)
     with ThreadPoolExecutor(max_workers=8) as ex:
-        pages = ex.map(lambda pg: _naver_prices(code, page=pg, page_size=per),
-                       range(1, max_pages + 1))
-    for items in pages:
+        more = list(ex.map(lambda pg: _naver_prices(code, page=pg, page_size=per),
+                           range(2, max_pages + 1))) if first else []
+    for items in (first, *more):
         for it in items:
             try:
                 recs.append((str(it["localTradedAt"])[:10], float(it["closePrice"])))

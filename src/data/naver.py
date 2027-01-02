@@ -71,7 +71,8 @@ OVERVIEW = routes.Route(
      "https://navercomp.wisereport.co.kr/v2/company/c1010001.aspx?cmp_cd={code}"),
     lambda r: _parse_overview(r.text),
     routes.Hunt(("https://finance.naver.com/item/coinfo.naver?code=005930",
-                 "https://stock.naver.com/domestic/stock/005930/info/company"), find_overview))
+                 "https://stock.naver.com/domestic/stock/005930/info/company"), find_overview),
+    sample={"code": "005930"})
 
 
 @file_cache("naver_overview", ttl_hours=168, validate=lambda d: bool(d.get("summary")))
@@ -111,7 +112,7 @@ FUNDAMENTAL = routes.Route(
      "https://m.stock.naver.com/front-api/stock/domestic/integration?code={code}&endType=stock"),
     _read_fundamental,
     routes.Hunt(("https://m.stock.naver.com/domestic/stock/005930/total",),
-                find_front_api("domestic[\\w/-]*/integration")))
+                find_front_api("domestic[\\w/-]*/integration")), sample={"code": "005930"})
 
 
 @file_cache("naver_fund_v2", ttl_hours=12)

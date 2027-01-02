@@ -25,20 +25,22 @@ _A, _S = "https://api.stock.naver.com/stock", "https://stock.naver.com/api/secur
 _M = "https://m.stock.naver.com/front-api/stock/foreign"
 
 SEARCH = routes.Route("네이버 미국 종목 코드", ("https://ac.stock.naver.com/ac?q={code}&target=stock",),
-                      lambda r: r.json().get("items") or None)
+                      lambda r: r.json().get("items") or None, sample={"code": "AAPL"})
 BASIC = routes.Route(
     "네이버 미국 지표",
     (_A + "/{code}/basic", _S + "/{code}/basic", _M + "/basic?code={code}&endType=stock"),
-    lambda r: (lambda b: b if b.get("stockItemTotalInfos") else None)(unwrap(r.json())))
+    lambda r: (lambda b: b if b.get("stockItemTotalInfos") else None)(unwrap(r.json())),
+    sample={"code": "AAPL.O"})
 EXTRA = routes.Route(
     "네이버 미국 컨센서스",
     (_A + "/{code}/integration", _M + "/integration?code={code}&endType=stock"),
-    lambda r: (lambda b: b if "consensusInfo" in b else None)(unwrap(r.json())))
+    lambda r: (lambda b: b if "consensusInfo" in b else None)(unwrap(r.json())),
+    sample={"code": "AAPL.O"})
 # 재무제표 화면의 단위 문구가 'TWD(백만). %, 배 생략' 꼴이다 — 앞 세 글자가 재무 통화다.
 STATEMENT = routes.Route("네이버 미국 재무제표", (_A + "/{code}/finance/annual",),
-                         lambda r: unwrap(r.json()).get("unit") or None)
+                         lambda r: unwrap(r.json()).get("unit") or None, sample={"code": "AAPL.O"})
 OVERVIEW = routes.Route("네이버 미국 기업개요", (_A + "/{code}/overview",),
-                        lambda r: unwrap(r.json()).get("summary") or None)
+                        lambda r: unwrap(r.json()).get("summary") or None, sample={"code": "AAPL.O"})
 
 # S&P 1500에서 주식 종류가 둘 이상 **상장된** 회사. 비상장 종류만 있는 회사(메타·델)는 네이버도
 # 전부 센다(실측).
