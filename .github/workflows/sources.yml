@@ -122,6 +122,8 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+    outputs:
+      stopped: ${{ steps.why.outputs.stopped }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -147,6 +149,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Find the cause and fix it
+        id: claude
         uses: anthropics/claude-code-action@v1
         env:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"   # 돌리는 명령이 토큰을 못 보게 한다
@@ -157,6 +160,15 @@ jobs:
           claude_args: |
             --max-turns 80
             --allowedTools "Read,Edit,Write,Grep,Glob,Bash(python:*),Bash(curl:*),Bash(git diff:*),Bash(git status:*)"
+
+      # 위 부품은 멈춘 까닭을 "is_error"라고만 적는다. 로그인이 풀린 것과 사용량을 다 쓴 것은
+      # 사람이 할 일이 다르므로 갈라서 알린다.
+      - name: Say why Claude stopped
+        id: why
+        if: failure() && steps.claude.outcome == 'failure'
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+        run: python .github/why_stopped.py "$LOG" >> "$GITHUB_OUTPUT"
 
       # 바꿔도 되는 곳만 담는다. 공개 저장소의 아티팩트는 누구나 받을 수 있다 — 토큰이 섞였으면 멈춘다.
       - name: Collect the change
@@ -225,6 +237,7 @@ jobs:
       ISSUE: ${{ needs.check.outputs.issue }}
       TESTS: ${{ needs.verify.outputs.tests }}
       SOURCES: ${{ needs.verify.outputs.sources }}
+      STOPPED: ${{ needs.repair.outputs.stopped }}
       REHEARSE: ${{ inputs.rehearse }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -244,7 +257,7 @@ jobs:
             cat say.md >> "$GITHUB_STEP_SUMMARY"
             [ "$REHEARSE" = "true" ] || gh issue comment "$ISSUE" --body-file say.md
           }
-          if [ ! -s fix/fix.md ]; then say "스스로 고치지 못했습니다. 사람이 봐야 합니다."; exit 0; fi
+          if [ ! -s fix/fix.md ]; then say "스스로 고치지 못했습니다. ${STOPPED:-사람이 봐야 합니다.}"; exit 0; fi
           if [ ! -s fix/fix.patch ]; then say "$(cat fix/fix.md)"; exit 0; fi
           if [ "$TESTS" != "success" ]; then
             say "고쳐 봤지만 시험을 통과하지 못해 올리지 않았습니다. 사람이 봐야 합니다.
