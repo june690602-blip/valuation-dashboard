@@ -201,34 +201,39 @@ def file_cache(name: str, ttl_hours: float = 24.0, validate=None):
     """
 
     def deco(fn):
+        def fresh_hit(pq: Path, js: Path):
+            """(맞았나, 값) — 살아 있고 검사를 통과하는 캐시."""
+            for path in (pq, js):
+                if _is_fresh(path, ttl_hours):
+                    cached = _load(path)
+                    if validate is None or validate(cached):
+                        return True, cached
+                    break  # 과거에 저장된 빈 캐시 → 무시하고 다시 받아온다
+            return False, None
+
         @wraps(fn)
         def wrapper(*args, **kwargs):
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
             key = _key(name, args, kwargs)
             pq, js = CACHE_DIR / f"{key}.parquet", CACHE_DIR / f"{key}.json"
-
-            def fresh_hit():
-                """(맞았나, 값) — 살아 있고 검사를 통과하는 캐시."""
-                for path in (pq, js):
-                    if _is_fresh(path, ttl_hours):
-                        cached = _load(path)
-                        if validate is None or validate(cached):
-                            return True, cached
-                        break  # 과거에 저장된 빈 캐시 → 무시하고 다시 받아온다
-                return False, None
-
-            hit, cached = fresh_hit()
+            hit, cached = fresh_hit(pq, js)
             if hit:
                 return cached
             # 여기부터가 '만들어야 하는' 경로다. 락을 잡고 **다시 확인한다** —
             # 기다리는 동안 앞선 호출자가 이미 채웠으면 그걸 쓰면 되고, 그것이
             # 이 락이 노리는 전부다(두 번 만들지 않는 것).
             with _lock_for(key):
-                hit, cached = fresh_hit()
+                hit, cached = fresh_hit(pq, js)
                 if hit:
                     return cached
                 return _build(fn, args, kwargs, pq, js, validate, name)
 
+        def cached_only(*args, **kwargs):
+            """받아 둔 것이 살아 있으면 그것, 없으면 None — **원천을 부르지 않는다.**"""
+            key = _key(name, args, kwargs)
+            return fresh_hit(CACHE_DIR / f"{key}.parquet", CACHE_DIR / f"{key}.json")[1]
+
+        wrapper.cached = cached_only
         return wrapper
 
     return deco

@@ -690,7 +690,11 @@ def build_peer_table(yahoo_tickers: list[str], self_ticker: str,
     df[numeric] = df[numeric].apply(pd.to_numeric, errors="coerce")
     # 명백한 이상치 제거: 음수/0 시총
     df = df[(df["market_cap"].isna()) | (df["market_cap"] > 0)]
-    return df.sort_values("market_cap", ascending=False)
+    df = df.sort_values("market_cap", ascending=False)
+    # 줄마다 원천이 다를 수 있다(ADR-0060). 빈 줄은 어디서도 못 받은 것이라 세지 않는다.
+    df.attrs["sources"] = sorted({r.get("source") or "Yahoo Finance" for r in rows.values()
+                                  if _info_has_substance(r)})
+    return df
 
 
 def fill_self_from_financials(peers: pd.DataFrame, self_ticker: str,

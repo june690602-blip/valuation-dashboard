@@ -7,9 +7,10 @@ import yfinance as yf
 from .base import (PRICE_PERIOD, SHARE_CLASS_GAP, DataProvider, _info_has_substance,
                    build_peer_table, extract_financials, extract_ttm_and_shares,
                    fetch_index_prices, fetch_price_pair,
-                   fill_self_from_financials, trim_peers)
+                   fill_self_from_financials, shares_from_balance_sheet, trim_peers)
 from .info_source import fetch_metrics
 from .models import CompanyData, Consensus, SourceUnavailable, recomm_label
+from .naver_us import SOURCE as NAVER, reconcile_shares
 from .parallel import gather
 from .universe import (detect_financial, find_us, gics_sector_us, peers_us_by_sector,
                        select_peers_us)
@@ -26,6 +27,11 @@ INFO_FROM_NAVER_WARNING = (
     "야후 종목 정보를 받지 못해 PER·PBR·컨센서스·피어 지표를 네이버금융 값으로 대신했습니다. "
     "네이버의 PER은 일회성 손익을 뺀 이익 기준이라 야후보다 낮게 나오는 종목이 있고, "
     "피어의 이익률·성장률·EV/EBITDA는 빠집니다.")
+
+
+PEERS_FROM_NAVER_WARNING = (
+    "일부 피어의 지표를 야후에서 받지 못해 네이버금융 값으로 대신했습니다 — 네이버의 PER은 일회성 "
+    "손익을 뺀 이익 기준이라 야후보다 낮게 나오는 종목이 있습니다.")
 
 
 def _shares_from_info(info: dict) -> float | None:
@@ -46,9 +52,18 @@ def _shares_from_info(info: dict) -> float | None:
         return None
 
 
-def _us_shares_and_ttm(sym: str, shares: float | None):
-    """(TTM, 경고, 주식수, 재무상태표에서 왔나) — 태스크마다 자기 Ticker를 만든다."""
-    return extract_ttm_and_shares(yf.Ticker(sym), shares)
+def _us_shares_and_ttm(sym: str, shares: float | None, naver: dict | None = None):
+    """(TTM, 경고, 주식수, 재무상태표에서 왔나) — 태스크마다 자기 Ticker를 만든다.
+
+    `naver`는 S&P 1500 밖의 종목을 네이버 값으로 볼 때만 온다 — 해외 회사의 증서(ADR)일 수 있어
+    재무상태표 주식수를 그대로 못 쓴다.
+    """
+    tk = yf.Ticker(sym)
+    if naver is not None:
+        shares = reconcile_shares(shares_from_balance_sheet(tk.quarterly_balance_sheet), naver)
+        if not shares:
+            return None, [], None, False
+    return extract_ttm_and_shares(tk, shares)
 
 
 def _us_price_pair(sym: str):
@@ -193,6 +208,7 @@ class USProvider(DataProvider):
         else:
             sector_official, sector_src = gics_sector_us(sym, self_info.get("sector"))
         shares_info = _shares_from_info(self_info)
+        maybe_adr = not from_yahoo and sector_src not in ("sp500", "sp1500")
 
         # 이 다섯은 서로 모른다. 제출 순서 = 느린 것부터(Gemini가 단독 최대 병목이다).
         got = gather([
@@ -201,7 +217,7 @@ class USProvider(DataProvider):
             ("price", lambda: _us_price_pair(sym)),
             # 주식수를 info에서 못 얻었으면 이 태스크가 분기 재무상태표에서 정한다
             # (있으면 그대로 넘겨 정상 경로의 호출 수가 같다).
-            ("ttm", lambda: _us_shares_and_ttm(sym, shares_info)),
+            ("ttm", lambda: _us_shares_and_ttm(sym, shares_info, self_info if maybe_adr else None)),
             ("index", lambda: fetch_index_prices("^GSPC", PRICE_PERIOD)),
         ], stage="자료 수집")
 
@@ -226,18 +242,18 @@ class USProvider(DataProvider):
         price = float(prices.iloc[-1])
         fin_ccy = self_info.get("financial_currency")
         if not shares:
-            if not info_ok:
+            if not info_ok or maybe_adr:
                 raise SourceUnavailable(INFO_UNAVAILABLE_MESSAGE)
             raise ValueError(
                 f"'{name}({sym})' 주식수·시가총액을 확인하지 못했습니다 — 상장폐지·거래정지 "
                 "종목이거나 데이터가 불완전할 수 있어요.")
-        if shares_from_stmt and not fin_ccy and sector_src not in ("sp500", "sp1500"):
+        if (shares_from_stmt or maybe_adr) and not fin_ccy and sector_src not in ("sp500", "sp1500"):
             # info가 없으면 재무 통화도 모른다. S&P 1500 밖이면 ADR(재무 TWD·주가 USD 등)일 수
             # 있고, 그때 재무상태표 주식수는 증서가 아니라 본주 단위라 주당 값이 이중으로
             # 어긋난다. 오염된 값보다 계산 불가가 정직하다(ADR-0011).
             raise SourceUnavailable(INFO_UNAVAILABLE_MESSAGE)
         mcap = self_info.get("market_cap") or price * shares
-        if shares_from_stmt:      # 네이버 시총은 그 종류의 주식만 센 것일 수 있다
+        if not from_yahoo:        # 네이버 시총은 그 종류의 주식만 센 것일 수 있다
             mcap = price * shares
 
         if info_ok and not from_yahoo:
@@ -307,6 +323,9 @@ class USProvider(DataProvider):
             basis += f" · 사용자 편집(제외 {len(exclude)}·추가 {added})"
 
         peers_full = build_peer_table(cands, sym, labels=None)
+        peer_sources = peers_full.attrs.get("sources") or [info_source]
+        if from_yahoo and NAVER in peer_sources:
+            warnings.append(PEERS_FROM_NAVER_WARNING)
         # 미국은 `trim_peers` 변경만 적용한다(ADR-0013 결정 넷) — S&P500 표에 시가총액
         # 열이 없어 다운로드 **전에** 규모로 고를 수 없다. 후보를 넓게 받아 다운로드 후
         # 여기서 인접순으로 고른다. 한국처럼 후보 단계까지 고치지는 못한다.
@@ -359,11 +378,13 @@ class USProvider(DataProvider):
             "데이터출처": {
                 "주가": "Yahoo Finance 수정종가",
                 "주식수·시가총액": ("Yahoo Finance 분기 재무상태표(종목 정보 미수신)"
-                                   if shares_from_stmt else "Yahoo Finance"),
+                                   if shares_from_stmt else
+                                   "Yahoo Finance" if from_yahoo else
+                                   "분기 재무상태표를 네이버금융 시총과 견줘 정함"),
                 "재무제표": "Yahoo Finance",
                 "공식 멀티플": info_source,
                 "피어 선정": basis or "업종 분류 불명",
-                "피어 지표": info_source,
+                "피어 지표": " · ".join(peer_sources),
             },
         }
 

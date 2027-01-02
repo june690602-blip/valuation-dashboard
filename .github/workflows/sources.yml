@@ -163,7 +163,7 @@ jobs:
         run: |
           [ -s fix.md ] || { echo "설명(fix.md)이 없다"; exit 1; }
           mkdir -p out && mv fix.md out/
-          git add -A -- src/data tests scripts/check_sources.py requirements.txt
+          git add -A -- src/data src/web/health.py tests scripts/check_sources.py requirements.txt
           git diff --cached --binary --no-renames > out/fix.patch
           git diff --cached --stat; git status --short
           if grep -rqE 'sk-ant-|gh[pos]_[A-Za-z0-9]{20}' out; then echo "비밀 값처럼 보이는 것이 섞였다"; exit 1; fi
@@ -252,7 +252,7 @@ jobs:
           $(cat fix/fix.md)"; exit 0
           fi
           git apply --index fix/fix.patch
-          outside=$(git diff --cached --name-only --no-renames | grep -vE '^(src/data/|tests/|scripts/check_sources\.py$|requirements\.txt$)' || true)
+          outside=$(git diff --cached --name-only --no-renames | grep -vE '^(src/data/|src/web/health\.py$|tests/|scripts/check_sources\.py$|requirements\.txt$)' || true)
           if [ -n "$outside" ]; then say "고치려면 정해진 곳 밖을 바꿔야 해서 멈췄습니다: $outside"; exit 0; fi
           if [ "$SOURCES" = "success" ]; then state="시험을 통과했고 자료도 모두 다시 받아집니다."
           else state="시험은 통과했지만 **아직 끊긴 자료가 남아 있습니다.** 아래 설명을 보고 판단해 주세요."; fi

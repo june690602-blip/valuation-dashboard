@@ -16,7 +16,7 @@
 6. `fix.md`에 쉬운 한국말로 적는다 — 무엇이 왜 끊겼나 · 무엇을 바꿨나 · 확인 결과.
 
 지킬 것:
-- 바꿔도 되는 곳은 `src/data/`, `tests/`, `scripts/check_sources.py`, `requirements.txt`뿐이다.
+- 바꿔도 되는 곳은 `src/data/`, `src/web/health.py`(검사 목록), `tests/`, `scripts/check_sources.py`, `requirements.txt`뿐이다.
 - **뜻이 다른 값으로 메우지 않는다.** 예비 주소가 옛 주소와 같은 값을 주는지 종목 셋으로 견준다.
 - 검사를 느슨하게 해서 통과시키지 않는다.
 - 서비스가 없어졌거나 로그인·키가 필요해졌으면 고치지 말고 `fix.md`에 이유와 대안을 적는다.

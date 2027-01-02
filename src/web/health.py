@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from src.data import bonds, cache, info_source, kr_etf_provider, naver, naver_us, routes, universe
@@ -14,6 +16,16 @@ ROUTES = (naver.FUNDAMENTAL, naver.OVERVIEW, kr_etf_provider.ANALYSIS, kr_etf_pr
           bonds.PRICES, bonds.POLICY_RATES, naver_us.SEARCH, naver_us.BASIC, naver_us.EXTRA,
           naver_us.STATEMENT, naver_us.OVERVIEW)
 LISTING_MAX_AGE_HOURS = 48.0     # 하루에 한 번 새로 받는다 — 이틀이면 그사이 계속 실패한 것이다
+# 누구나 부를 수 있는 주소라 답을 기억한다. 나쁜 답은 짧게 — 검사는 10초·40초 뒤에 다시 물어
+# 잠깐의 장애를 가려내는데, 오래 기억하면 세 번 다 같은 답이 간다.
+REMEMBER_GOOD_SEC, REMEMBER_BAD_SEC = 600.0, 8.0
+
+_lock = threading.Lock()
+_last: dict = {}
+
+
+def reset() -> None:
+    _last.clear()
 
 
 def _alive(route: routes.Route) -> bool:
@@ -34,13 +46,17 @@ def _listing_is_fresh() -> bool:
     return usable and age is not None and age < LISTING_MAX_AGE_HOURS
 
 
-# 누구나 부를 수 있는 주소다 — 부를 때마다 바깥으로 열한 번씩 나가지 않게 10분을 기억한다.
-@cache.single_flight_memo(maxsize=1, ttl_sec=600)
 def _probe() -> dict:
-    with ThreadPoolExecutor(4) as pool:
-        alive = list(pool.map(_alive, ROUTES))
-    return {"kr_listing": _listing_is_fresh(),
-            "blocked": [r.name for r, ok in zip(ROUTES, alive) if not ok]}
+    with _lock:                          # 여럿이 함께 불러도 바깥에는 한 번만 나간다
+        if _last and time.time() < _last["until"]:
+            return _last["seen"]
+        with ThreadPoolExecutor(4) as pool:
+            alive = list(pool.map(_alive, ROUTES))
+        seen = {"kr_listing": _listing_is_fresh(),
+                "blocked": [r.name for r, ok in zip(ROUTES, alive) if not ok]}
+        good = seen["kr_listing"] and not seen["blocked"]
+        _last.update(seen=seen, until=time.time() + (REMEMBER_GOOD_SEC if good else REMEMBER_BAD_SEC))
+        return seen
 
 
 def snapshot() -> dict:

@@ -142,8 +142,9 @@ class HealthTests(FreshRoutes):
 
     def ask(self, **kw):
         from src.web import health
-        health._probe.cache_clear()
-        self.addCleanup(health._probe.cache_clear)
+        if not kw.get("keep"):
+            health.reset()
+        self.addCleanup(health.reset)
         with patch.object(health.universe, "get_kr_listing", return_value=None), \
                 patch.object(health.universe, "_kr_listing_usable", return_value=True), \
                 patch.object(health.cache, "age_hours", return_value=kw.get("age", 1.0)), \
@@ -157,6 +158,19 @@ class HealthTests(FreshRoutes):
             return "값"
         self.assertEqual(self.ask(fetch=fetch)["blocked"], ["네이버 기업개요"])
         self.assertEqual(self.ask()["blocked"], [])
+
+    def test_a_blip_is_not_remembered_for_ten_minutes(self):
+        """검사는 10초·40초 뒤에 다시 묻는다 — 실패를 오래 기억하면 세 번 다 같은 답이 간다."""
+        from src.web import health
+        clock = [1000.0]
+        with patch.object(health.time, "time", side_effect=lambda: clock[0]):
+            def down(route, **_):
+                raise requests.Timeout("잠깐")
+            self.assertTrue(self.ask(fetch=down)["blocked"])
+            clock[0] += 9.0
+            self.assertEqual(self.ask(fetch=lambda r, **_: "값", keep=True)["blocked"], [])
+            clock[0] += 300.0
+            self.assertEqual(self.ask(fetch=down, keep=True)["blocked"], [])      # 좋은 답은 10분
 
     def test_an_old_listing_is_not_called_healthy(self):
         """막히면 묵은 목록을 대신 준다 — 그걸 보고 '정상'이라 하면 안 된다."""

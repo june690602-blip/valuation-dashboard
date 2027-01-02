@@ -4,9 +4,10 @@
 S&P 1500에서 150종목을 뽑아 야후와 나란히 재니(2027-01-02) 시총·PBR·배당은 거의 같았다.
 **PER은 다르다** — 일회성 손익을 뺀 이익으로 나눈 값이라, 손상차손이 큰 해에는 야후의 몇 분의
 일로 나온다(SJM 주당이익: 네이버 7.53 · 야후 2.20 · 야후 일회성 제외 7.64). 화면이 그렇다고
-말한다(`us_provider.INFO_FROM_NAVER_WARNING`). 다음 셋은 여기서 막는다.
+말한다(`us_provider.INFO_FROM_NAVER_WARNING`). 다음 넷은 여기서 막는다.
 
 - 주식 종류가 둘 이상 상장된 회사의 시총은 **그 종류만** 센다 → 시총을 비운다
+- 해외 회사의 증서(ADR) 한 장은 본국 주식 여러 주다 → `reconcile_shares`
 - 의견 점수의 방향이 반대다 → 야후 척도로 뒤집는다
 - 버크셔 B주처럼 주당 이익의 기준이 다른 주식이 섞인다 → 말이 안 되는 배수를 버린다
 """
@@ -14,6 +15,8 @@ from __future__ import annotations
 
 import html
 import re
+
+import requests
 
 from . import routes
 from .cache import file_cache
@@ -42,11 +45,13 @@ STATEMENT = routes.Route("네이버 미국 재무제표", (_A + "/{code}/finance
 OVERVIEW = routes.Route("네이버 미국 기업개요", (_A + "/{code}/overview",),
                         lambda r: unwrap(r.json()).get("summary") or None, sample={"code": "AAPL.O"})
 
-# S&P 1500에서 주식 종류가 둘 이상 **상장된** 회사. 비상장 종류만 있는 회사(메타·델)는 네이버도
-# 전부 센다(실측).
-TWO_CLASSES = frozenset(
-    "GOOGL GOOG BRK-A BRK-B BF-A BF-B FOXA FOX NWSA NWS UA UAA LEN LEN-B HEI HEI-A Z ZG "
-    "MOG-A MOG-B HUBB RUSHA RUSHB CENT CENTA LBRDA LBRDK".split())
+# 네이버 시총이 회사 전체의 4분의 3에 못 미치는 곳. S&P 1500 전체를 야후와 견줘 뽑았고
+# (2027-01-02), 그 밖에서 확인한 UHAL · LBTYA를 더했다. 대개 주식 종류가 둘 이상 상장된 회사다.
+PARTIAL_CAP = frozenset(
+    "GOOGL GOOG BRK-A BRK-B BF-A BF-B FOXA FOX NWSA NWS UA UAA CHTR GEF VNOM BFS CENT CSR NXRT "
+    "RUSHB TR VIRT UHAL LBTYA LBTYK".split())
+SAME_SHARES = (0.75, 1.35)         # 이 안이면 같은 것을 센 것이다(RIO는 두 나라 상장이라 1.3)
+WHOLE_RATIO_GAP = 0.05             # 증서 비율은 정수배다 — 이만큼 넘게 벗어나면 다른 까닭이 있다
 MIN_PER = 1.0
 # 네이버 업종 코드(TRBC)의 앞자리 → GICS 섹터. 위 표본에서 열에 아홉이 맞았고 금융은 18곳 전부
 # 맞았다. S&P 1500 안의 종목은 공식 표를 쓰므로(`gics_sector_us`) 그 밖의 종목에만 쓰인다.
@@ -65,7 +70,9 @@ def reuters_code(symbol: str) -> str | None:
         return head + tail.lower()
     try:
         items = routes.fetch(SEARCH, code=symbol) or []
-    except Exception as exc:  # noqa: BLE001 — 검색이 죽어도 꼬리표는 셋뿐이라 맞혀 볼 수 있다
+    except (requests.Timeout, requests.ConnectionError):
+        raise                      # 네이버가 통째로 조용하다 — 맞혀 보면 기다리는 시간만 곱절이 된다
+    except Exception as exc:  # noqa: BLE001 — 검색 주소만 죽었으면 꼬리표 셋 중에 맞혀 볼 수 있다
         print(f"[네이버] 종목 코드 검색이 안 됨: {type(exc).__name__}", flush=True)
         return _guess_code(symbol)
     for item in items:
@@ -82,6 +89,29 @@ def _guess_code(symbol: str) -> str | None:
             continue
         if body and body.get("symbolCode") == symbol:
             return symbol + suffix
+    return None
+
+
+def is_adr(name: str | None) -> bool:
+    return bool(re.search(r"\bADR\b", name or ""))
+
+
+def reconcile_shares(reported: float | None, info: dict) -> float | None:
+    """주가 한 장에 맞는 주식수. 어느 쪽이 맞는지 설명할 수 없으면 None(계산하지 않는다).
+
+    재무상태표의 주식수는 본국 주식을 센 것이라, 증서 한 장이 본국 주식 여섯 주인 BP는 시총이
+    여섯 배가 된다. 통화로는 못 가린다 — BP도 HSBC도 달러로 공시한다.
+    """
+    mcap, price = info.get("market_cap"), info.get("price")
+    if not (reported and mcap and price):
+        return None
+    listed = mcap / price
+    ratio = reported / listed
+    if SAME_SHARES[0] <= ratio <= SAME_SHARES[1]:
+        return float(reported)
+    times = max(ratio, 1 / ratio)
+    if info.get("adr") and abs(times - round(times)) / times <= WHOLE_RATIO_GAP:
+        return listed
     return None
 
 
@@ -104,7 +134,8 @@ def fetch_us_metrics(symbol: str) -> dict:
     return {
         "name": " ".join((body.get("stockNameEng") or symbol).split()),
         "sector": gics_sector((body.get("industryCodeType") or {}).get("code")),
-        "market_cap": None if symbol in TWO_CLASSES else _parse_korean_amount(v.get("marketValue")),
+        "adr": is_adr(body.get("stockNameEng")),
+        "market_cap": None if symbol in PARTIAL_CAP else _parse_korean_amount(v.get("marketValue")),
         "price": _parse_number(body.get("closePrice")),
         "per": per if per and per >= MIN_PER else None,
         "pbr": pbr if pbr and pbr > 0 else None,
@@ -118,7 +149,7 @@ def fetch_us_metrics(symbol: str) -> dict:
     }
 
 
-@file_cache("naver_us_details", ttl_hours=12, validate=lambda d: any(d.values()))
+@file_cache("naver_us_details", ttl_hours=12, validate=lambda d: bool(d.get("financial_currency")))
 def fetch_us_details(symbol: str) -> dict:
     """화면의 주인공에게만 필요한 것 — 컨센서스와 재무제표 통화. 하나를 못 받아도 나머지는 준다."""
     code = reuters_code(symbol)

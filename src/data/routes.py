@@ -185,15 +185,15 @@ def _trusted(url: str) -> bool:
 
 
 def _page_text(page: str) -> str:
-    def body(url: str) -> tuple[str, str]:
+    def body(url: str, follow: bool = False) -> tuple[str, str]:
         try:
-            r = http_client.get(url, headers=HEADERS, timeout=TIMEOUT_SEC)
+            r = http_client.get(url, headers=HEADERS, timeout=TIMEOUT_SEC, allow_redirects=follow)
             r.raise_for_status()
             return r.url, r.text
         except requests.RequestException:
             return url, ""
 
-    at, html = body(page)
+    at, html = body(page, follow=True)      # 우리가 적은 화면이다. 옮겨졌으면 따라가야 한다
     scripts = [u for u in dict.fromkeys(urljoin(at, s) for s in _SCRIPT.findall(html))
                if _trusted(u)][:MAX_SCRIPTS]
     with ThreadPoolExecutor(8) as pool:

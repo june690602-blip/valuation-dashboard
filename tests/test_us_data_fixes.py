@@ -226,20 +226,31 @@ SP1500 = pd.DataFrame({"Symbol": ["AAPL", "SMCI6"], "Sector": ["Information Tech
 
 class _UsHarness:
     def __init__(self, *, info=None, stmt_shares=None, price_ok=True, symbol="SMCI6",
-                 sp1500=SP1500):
+                 sp1500=SP1500, peer_sources=()):
         self.info = EMPTY_METRICS if info is None else info
         self.stmt_shares, self.price_ok = stmt_shares, price_ok
         self.symbol, self.sp1500 = symbol, sp1500
         self.ttm_calls: list = []
+        self.peer_sources: list = list(peer_sources)
         self._p: list = []
 
-    def _ttm(self, sym, shares):
+    def _ttm(self, sym, shares, naver=None):
+        if naver is not None:
+            from src.data.naver_us import reconcile_shares
+            shares = reconcile_shares(self.stmt_shares, naver)
+            if not shares:
+                return None, [], None, False
         self.ttm_calls.append(shares)
         if shares:
             return pd.Series({"net_income": 1.2e9}), ["TTM경고"], float(shares), False
         if self.stmt_shares:
             return pd.Series({"net_income": 1.2e9}), ["TTM경고"], self.stmt_shares, True
         return pd.Series({"net_income": 1.2e9}), ["TTM경고"], None, False
+
+    def _peers(self):
+        df = pd.DataFrame()
+        df.attrs["sources"] = self.peer_sources
+        return df
 
     def _price(self, sym):
         if not self.price_ok:
@@ -258,7 +269,7 @@ class _UsHarness:
             "_us_shares_and_ttm": self._ttm,
             "fetch_index_prices": lambda s, p="5y": _prices(),
             "peers_us_by_sector": lambda s, sec, n=10: ([sym], None),
-            "build_peer_table": lambda c, s, labels=None: pd.DataFrame(),
+            "build_peer_table": lambda c, s, labels=None: self._peers(),
             "trim_peers": lambda df, s, n, self_mcap=None: df,
             "fill_self_from_financials": lambda p, *a, **k: p,
             "get_sp1500": lambda: self.sp1500,
@@ -326,12 +337,33 @@ class InfoOutageTests(unittest.TestCase):
 
     def test_foreign_company_opens_with_naver_currency(self):
         """대만 회사: 재무는 TWD, 주가는 USD. 주식수는 증서 기준(시총 ÷ 가격)이어야 한다."""
-        info = dict(EMPTY_METRICS, per=22.9, price=100.0, market_cap=1e12, shares=1e10,
-                    shares_class=None, financial_currency="TWD", source="네이버금융")
+        info = dict(EMPTY_METRICS, per=22.9, price=100.0, market_cap=1e12, adr=True,
+                    financial_currency="TWD", source="네이버금융")
         d, h = _us_load(info=info, stmt_shares=5e10, symbol="TSMX")
         self.assertEqual(h.ttm_calls, [1e10])
         self.assertEqual((d.market_cap, d.financial_currency), (1e12, "TWD"))
+        self.assertIn("네이버", d.official["데이터출처"]["주식수·시가총액"])
         self.assertTrue(any("네이버금융 값으로" in w for w in d.warnings), d.warnings)
+
+    def test_dollar_reporting_adr_is_not_multiplied(self):
+        """BP처럼 달러로 공시해도 증서는 증서다 — 통화만 보고 지나치면 시총이 여섯 배가 된다."""
+        info = dict(EMPTY_METRICS, per=12.0, price=100.0, market_cap=1e11, adr=True,
+                    financial_currency="USD", source="네이버금융")
+        d, _ = _us_load(info=info, stmt_shares=6e9, symbol="BPX")
+        self.assertEqual(d.market_cap, 1e11)
+
+    def test_unexplained_share_count_stops_instead_of_guessing(self):
+        info = dict(EMPTY_METRICS, per=12.0, price=100.0, market_cap=1e11, adr=False,
+                    financial_currency="USD", source="네이버금융")
+        with self.assertRaises(SourceUnavailable):
+            _us_load(info=info, stmt_shares=2e9, symbol="LBTX")
+
+    def test_mixed_peer_sources_are_told(self):
+        info = dict(EMPTY_METRICS, market_cap=3e10, price=100.0, per=25.0, shares=3e8,
+                    shares_class=3e8, financial_currency="USD", currency="USD")
+        d, _ = _us_load(info=info, peer_sources=("Yahoo Finance", "네이버금융"))
+        self.assertEqual(d.official["데이터출처"]["피어 지표"], "Yahoo Finance · 네이버금융")
+        self.assertTrue(any("피어" in w and "네이버금융" in w for w in d.warnings), d.warnings)
 
     def test_empty_info_and_no_statement_shares_is_source_unavailable(self):
         with self.assertRaises(SourceUnavailable):
