@@ -148,13 +148,24 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends bubblewrap socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
+      # 저장소에 넣어 둔 토큰 가운데에 빈칸이 섞여 있다(2027-01-02 확인 — 터미널에서 줄이 바뀐
+      # 채로 복사된 것이다). 그대로 주면 클로드가 "Not logged in"으로 멈춘다.
+      - name: Tidy the token
+        id: token
+        env:
+          RAW: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          clean=$(printf %s "$RAW" | tr -d '[:space:]')
+          echo "::add-mask::$clean"
+          echo "value=$clean" >> "$GITHUB_OUTPUT"
+
       - name: Find the cause and fix it
         id: claude
         uses: anthropics/claude-code-action@v1
         env:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"   # 돌리는 명령이 토큰을 못 보게 한다
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_code_oauth_token: ${{ steps.token.outputs.value }}
           github_token: ${{ github.token }}       # 읽기 권한뿐이다
           prompt: ".github/repair-prompt.md를 읽고 그대로 하라."
           claude_args: |
