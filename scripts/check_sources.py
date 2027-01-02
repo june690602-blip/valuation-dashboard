@@ -277,7 +277,6 @@ NOT_CHECKED = {
     "analyticsdata.googleapis.com": "방문자 통계 — 서비스계정 키가 있어야 묻는다",
     "www.googleapis.com": "위 통계의 권한 이름(주소가 아니다)",
     "www.clarity.ms": "방문자 통계 — 토큰이 있어야 묻는다",
-    "formsubmit.co": "의견 전달 — 2027-01 도메인이 사라졌다. 대체 서비스는 대표 결정 대기",
     "investdashboard.local": "요청 머리글에 적는 이름(주소가 아니다)",
 }
 CHECKED_HOSTS = {

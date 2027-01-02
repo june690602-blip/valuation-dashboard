@@ -76,7 +76,7 @@ KNOWN_OPEN = 2
 
 WEB_JS = ["common.js", "finmath.js", "stock.js", "stock-format.js",
           "stock-price-chart.js", "portfolio.js",
-          "bond.js", "test.js", "feedback.js", "analytics.js"]
+          "bond.js", "test.js", "analytics.js"]
 PAGES = ["home.html", "stock.html", "guide.html", "test.html", "bond.html",
          "portfolio.html", "admin.html"]
 
@@ -114,7 +114,6 @@ FILE_SIZES = {
     "web/assets/portfolio.js": "차트 3종 + 바스켓 관리",
     "web/assets/bond.js": "채권 수학 이식 + 차트 3종",
     "web/assets/test.js": "성향진단 위저드",
-    "web/assets/feedback.js": "전 페이지 공용 위젯",
     "web/assets/analytics.js": "추적 스니펫 주입",
     "src/web/serialize.py": "8탭 + ETF + 채권 + 포트폴리오 직렬화가 한 파일",
     "server.py": "정적 서빙 + API 라우팅",
@@ -154,7 +153,6 @@ INLINE_BUDGET = {
     "web/assets/portfolio.js": 30,
     "web/assets/bond.js": 19,
     "web/assets/test.js": 17,
-    "web/assets/feedback.js": 1,
     "web/assets/analytics.js": 0,
 }
 

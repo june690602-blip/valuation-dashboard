@@ -97,7 +97,6 @@ SCRIPTS = [
     "web/assets/bond.js",
     "web/assets/portfolio.js",
     "web/assets/test.js",
-    "web/assets/feedback.js",
 ]
 # 링크되지 않은 홈 시안(#70에서 삭제 예정) — 살아 있는 화면이 아니므로 검사 대상 밖.
 SKIP = re.compile(r"preview-home-")
@@ -478,7 +477,6 @@ def check_shell() -> None:
 # ══════════════════════════════════════════════════════════════════════
 HEX_RE = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b")
 # `var(--token, #fallback)` 형태의 뒷값은 리터럴이 아니라 **토큰이 없을 때의 보험**이다.
-# feedback.js는 meridian.css 없이도 뜨도록 만든 위젯이라 전부 이 형태다 — 규약 위반이 아니다.
 VAR_FALLBACK_RE = re.compile(r"var\(\s*--[A-Za-z0-9-]+\s*,\s*(#[0-9a-fA-F]{3,8})")
 SHADOW_RE = re.compile(r"box-shadow\s*:\s*([^;\"'}]+)")
 RADIUS_RE = re.compile(r"border-radius\s*:\s*([0-9.]+px)")
