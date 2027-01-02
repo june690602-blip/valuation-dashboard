@@ -36,7 +36,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30         # 모두 끊긴 날에도 네 번씩 묻고 알릴 만큼
     permissions:
       contents: read
       issues: write

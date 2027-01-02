@@ -39,7 +39,9 @@ from src.web import health  # noqa: E402
 
 OK, BAD = "[확인]", "[끊김]"
 SITE = "https://valuation-dashboard.com"
-RETRY_WAITS = (10.0, 40.0)      # 잠깐의 장애로 사람을 부르지 않는다
+# 잠깐의 장애로 사람을 부르지 않는다. 마지막을 길게 둔 것은 러너가 1분쯤 주소를 못 찾은 날이
+# 있어서다(2027-01-02 — 같은 시각 운영 서버와 집에서는 멀쩡했다).
+RETRY_WAITS = (10.0, 40.0, 150.0)
 COEF_MAX_AGE_DAYS = 4           # 하루 두 번 굽는다 — 나흘이면 여덟 번 연달아 실패한 것이다
 
 
@@ -332,7 +334,7 @@ def report(results: list[Result], moved: set[str]) -> str:
     lines = []
     broken = [r for r in results if not r.ok]
     if broken:
-        lines += ["세 번씩 시도했는데 받지 못했습니다. 화면의 그 자리가 비어 있을 수 있습니다.", "",
+        lines += [f"{len(RETRY_WAITS) + 1}번씩 시도했는데 받지 못했습니다. 화면의 그 자리가 비어 있을 수 있습니다.", "",
                   "| 끊긴 자료 | 비는 화면 | 이유 |", "|---|---|---|"]
         lines += [f"| {r.name} | {r.screen} | {r.detail} |" for r in broken]
     if [r.name for r in broken] == [OUR_SITE.name] and not moved:
