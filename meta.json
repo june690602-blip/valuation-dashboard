@@ -1,0 +1,39 @@
+{
+ "built_at": "2027-01-02 09:21 UTC",
+ "markets": {
+  "US": {
+   "ok": true,
+   "rows": 1501,
+   "legs": [
+    "ev_ebitda",
+    "pbr",
+    "per",
+    "psr"
+   ],
+   "leg_n": {
+    "ev_ebitda": 1303,
+    "pbr": 1382,
+    "per": 1309,
+    "psr": 1495
+   },
+   "built_at": "2027-01-02 09:21 UTC"
+  },
+  "KR": {
+   "ok": true,
+   "rows": 2709,
+   "legs": [
+    "ev_ebitda",
+    "pbr",
+    "per",
+    "psr"
+   ],
+   "leg_n": {
+    "ev_ebitda": 1381,
+    "pbr": 2553,
+    "per": 1483,
+    "psr": 2033
+   },
+   "built_at": "2027-01-02 09:21 UTC"
+  }
+ }
+}
