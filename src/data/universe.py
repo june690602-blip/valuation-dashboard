@@ -28,10 +28,23 @@ KRX_RETRY_WAITS = (2.0, 6.0)
 KRX_DESC_URL = ("https://raw.githubusercontent.com/FinanceData/fdr_krx_data_cache/"
                 "refs/heads/master/data/listing/desc/{day}.csv")
 KRX_DESC_LOOKBACK_DAYS = 45
+# 업종이 이 비율에 못 미치면 빈 표로 본다(정상은 96%).
+SECTOR_USABLE_RATIO = 0.5
+
+
+def _desc_usable(df) -> bool:
+    """업종이 실제로 채워져 있는가.
+
+    fdr 0.9.211부터 KIND가 403을 내면 예외 없이 `Industry`를 비워 돌려준다(2027-01-02).
+    같은 코드로 만드는 캐시 저장소의 날짜별 파일도 막힌 날에는 똑같이 빈다.
+    """
+    cols = getattr(df, "columns", None)
+    return (cols is not None and "Industry" in cols and len(df) > 0
+            and bool(df["Industry"].notna().mean() >= SECTOR_USABLE_RATIO))
 
 
 def _krx_desc_recent():
-    """업종분류 표를 최근 있는 날짜로 받아온다. 창 안에 아무것도 없으면 None."""
+    """**업종이 채워진** 업종분류 표를 최근 날짜로 받아온다. 창 안에 없으면 None."""
     today = date.today()
     for back in range(KRX_DESC_LOOKBACK_DAYS):
         day = today - timedelta(days=back)
@@ -39,6 +52,8 @@ def _krx_desc_recent():
             df = pd.read_csv(KRX_DESC_URL.format(day=day.isoformat()),
                              index_col=0, dtype={"Code": str})
         except Exception:  # noqa: BLE001 — 없는 날짜는 404다. 다음 날짜로 넘어간다
+            continue
+        if not _desc_usable(df):
             continue
         if back:
             print(f"[universe] KRX 업종분류 최신 파일이 없어 {day}자로 물러났습니다.", flush=True)
@@ -87,20 +102,29 @@ def _krx_listing_recent():
             continue
         if not _marcap_usable(df):
             continue
-        print(f"[universe] KRX 상장목록의 시총이 비어 있어 {day}자 파일로 바꿨습니다.",
+        print(f"[universe] KRX 상장목록을 쓸 수 없어 {day}자 파일로 바꿨습니다.",
               flush=True)
         return df
     return None
 
 
 def _krx_desc():
-    """업종분류 표. fdr이 실패하면 날짜를 물러나 직접 받는다. 둘 다 없으면 None."""
+    """업종분류 표. 날짜별 파일을 먼저 보고, 없으면 fdr로 KRX에 직접 묻는다. 둘 다 없으면 None.
+
+    예전에는 fdr이 먼저였다. 렌더 서버는 KIND에 늘 막혀 10초를 버리고, KRX는 자동 조회가
+    잦은 IP를 하루 막는다 — 하루 단위로 바뀌지 않는 값 때문에 두드릴 이유가 없다.
+    """
+    desc = _krx_desc_recent()
+    if desc is not None:
+        return desc
+
     import FinanceDataReader as fdr
 
     try:
-        return fdr.StockListing("KRX-DESC")
-    except Exception:  # noqa: BLE001 — 원인을 가리지 않는다. 물러나는 길이 따로 있다
-        return _krx_desc_recent()
+        desc = fdr.StockListing("KRX-DESC")
+    except Exception:  # noqa: BLE001 — 원인을 가리지 않는다. 호출부가 '없음'을 말한다
+        return None
+    return desc if _desc_usable(desc) else None
 
 
 def _kr_listing_usable(df) -> bool:
@@ -139,6 +163,10 @@ def get_kr_listing() -> pd.DataFrame:
             last = exc
             if wait is not None:
                 time.sleep(wait)
+    if base is None:
+        # KRX가 이 서버를 막았어도 어제까지의 목록은 파일로 있다. 이걸 안 쓰면 한국 종목이
+        # 전부 열리지 않는다.
+        base = _krx_listing_recent()
     if base is None:
         # FinanceDataReader 일부 버전은 연결 실패 뒤 내부 지역변수 오류를 다시 내보내
         # 실제 원인을 가린다. 사용자에게 복구 가능한 메시지를 보여주고 원 예외는 보존한다.

@@ -65,6 +65,48 @@ class KrxDescFallbackTests(unittest.TestCase):
         self.assertIn("Industry", got.columns)
 
 
+class SilentlyEmptyDescTests(unittest.TestCase):
+    """업종이 **빈 표가 정상처럼** 온다 (2027-01-02 운영 장애).
+
+    fdr 0.9.211은 KIND가 403을 내면 예외 대신 경고만 하고 `Industry`를 비워 돌려준다.
+    렌더 서버가 그 403을 맞는다. 목록이 캐시에 못 남아 종목을 열 때마다 10초씩 다시
+    받았고, 업종이 비어 피어가 사라졌다. 캐시 저장소의 그날 파일도 똑같이 비어 있었다.
+    """
+
+    @staticmethod
+    def _blank():
+        return _desc_frame().assign(Industry=None)
+
+    def test_skips_a_day_whose_industry_is_blank(self):
+        with patch.object(U.pd, "read_csv", side_effect=[self._blank(), _desc_frame()]) as m:
+            got = U._krx_desc_recent()
+        self.assertEqual(m.call_count, 2)
+        self.assertEqual(got["Industry"].notna().sum(), 2)
+
+    def test_blank_from_both_is_reported_as_missing(self):
+        with patch("FinanceDataReader.StockListing", return_value=self._blank()), \
+             patch.object(U, "_krx_desc_recent", return_value=None):
+            self.assertIsNone(U._krx_desc())
+
+    def test_does_not_knock_on_krx_when_the_file_is_there(self):
+        """KRX는 자동 조회가 잦은 IP를 하루 막는다 — 파일로 되는 일에 두드리지 않는다."""
+        with patch("FinanceDataReader.StockListing") as krx, \
+             patch.object(U, "_krx_desc_recent", return_value=_desc_frame()):
+            self.assertIsNotNone(U._krx_desc())
+        krx.assert_not_called()
+
+
+class ListingWhenKrxIsDownTests(unittest.TestCase):
+    def test_uses_the_recent_file_instead_of_failing_every_korean_stock(self):
+        with patch("FinanceDataReader.StockListing", side_effect=OSError("막힘")), \
+             patch.object(U, "KRX_RETRY_WAITS", ()), \
+             patch.object(U, "_krx_listing_recent", return_value=_base_frame()), \
+             patch.object(U, "_krx_desc_recent", return_value=_desc_frame()):
+            out = U.get_kr_listing.__wrapped__()
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out["Sector"].notna().sum(), 2)
+
+
 class KrListingSectorTests(unittest.TestCase):
     def test_sector_survives_when_fdr_desc_is_down(self):
         """fdr이 404를 내도 목록에 업종이 붙는다 — 이것이 계수 빌드의 입력이다."""
@@ -218,6 +260,12 @@ class KrxListingRecentTests(unittest.TestCase):
 
 
 class KrListingMarcapFallbackTests(unittest.TestCase):
+    def setUp(self):
+        """업종은 날짜별 파일에서 온다 — 여기서 재는 것은 시총 쪽이다."""
+        desc = patch.object(U, "_krx_desc_recent", return_value=_desc_frame())
+        desc.start()
+        self.addCleanup(desc.stop)
+
     def _fake_fdr(self, base):
         def listing(market):
             if market == "KRX":
