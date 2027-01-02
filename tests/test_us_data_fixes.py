@@ -251,7 +251,7 @@ class _UsHarness:
         targets = {
             "find_us": lambda q: pd.DataFrame(columns=["Symbol", "Name", "Sector", "SubIndustry"]),
             "_us_etf_name": lambda q: None,
-            "fetch_info_metrics": lambda s: dict(self.info),
+            "fetch_metrics": lambda s, details=False: dict(self.info),
             "_ai_classify_us": lambda n, h: (None, None, None, None),
             "extract_financials": lambda tk: (_fin(), []),
             "_us_price_pair": self._price,
@@ -306,6 +306,32 @@ class InfoOutageTests(unittest.TestCase):
         self.assertTrue(any("재무상태표" in w for w in d.warnings), d.warnings)
         self.assertTrue(any("받지 못" in w and "컨센서스" in w for w in d.warnings), d.warnings)
         self.assertFalse(any("소형주에 흔함" in w for w in d.warnings), d.warnings)
+
+    def test_naver_values_are_named_as_naver(self):
+        info = dict(EMPTY_METRICS, per=26.8, pbr=10.7, target_mean=100.0, recomm_mean_yf=2.0,
+                    price=100.0, source="네이버금융")
+        d, _ = _us_load(info=info, stmt_shares=2e8)
+        self.assertEqual(d.market_cap, 100.0 * 2e8)
+        self.assertEqual(d.official["source"], "네이버금융")
+        self.assertEqual(d.consensus.source, "네이버금융")
+        self.assertTrue(any("네이버금융 값으로" in w for w in d.warnings), d.warnings)
+        self.assertFalse(any("빠집니다" in w and "컨센서스·공식" in w for w in d.warnings), d.warnings)
+
+    def test_naver_market_cap_of_one_class_is_not_used(self):
+        """네이버 시총은 그 종류의 주식만 셀 수 있다 — 전 클래스 주식수로 다시 곱한다."""
+        info = dict(EMPTY_METRICS, per=26.8, price=100.0, market_cap=1e9, financial_currency="USD",
+                    source="네이버금융")
+        d, _ = _us_load(info=info, stmt_shares=2e8)
+        self.assertEqual(d.market_cap, 100.0 * 2e8)
+
+    def test_foreign_company_opens_with_naver_currency(self):
+        """대만 회사: 재무는 TWD, 주가는 USD. 주식수는 증서 기준(시총 ÷ 가격)이어야 한다."""
+        info = dict(EMPTY_METRICS, per=22.9, price=100.0, market_cap=1e12, shares=1e10,
+                    shares_class=None, financial_currency="TWD", source="네이버금융")
+        d, h = _us_load(info=info, stmt_shares=5e10, symbol="TSMX")
+        self.assertEqual(h.ttm_calls, [1e10])
+        self.assertEqual((d.market_cap, d.financial_currency), (1e12, "TWD"))
+        self.assertTrue(any("네이버금융 값으로" in w for w in d.warnings), d.warnings)
 
     def test_empty_info_and_no_statement_shares_is_source_unavailable(self):
         with self.assertRaises(SourceUnavailable):

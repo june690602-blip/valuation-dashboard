@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.data import (  # noqa: E402 — 경로를 먼저 건다
-    base, bonds, gemini, http_client, kr_etf_provider, naver, news, opendart, routes,
+    base, bonds, gemini, http_client, kr_etf_provider, naver, naver_us, news, opendart, routes,
     universe, universe_multiples)
 
 OK, BAD = "[확인]", "[끊김]"
@@ -87,6 +87,17 @@ def _naver_fundamental() -> str:
 def _naver_overview() -> str:
     text = need(_raw(naver.fetch_company_overview)("005930").get("summary"), "개요 글이 비었음")
     return f"{len(text)}자"
+
+
+def _naver_us() -> str:
+    got = _raw(naver_us.fetch_us_metrics)("AAPL")
+    for key in ("market_cap", "price", "per", "pbr", "sector"):
+        need(got.get(key), f"{key} 값이 비었음")
+    extra = _raw(naver_us.fetch_us_details)("AAPL")
+    need(extra.get("target_mean"), "목표주가가 비었음")
+    need(extra.get("financial_currency"), "재무제표 통화가 비었음")
+    need(_raw(naver_us.fetch_us_overview)("AAPL"), "회사 소개가 비었음")
+    return f"PER {got['per']}"
 
 
 def _naver_bonds() -> str:
@@ -207,24 +218,34 @@ def _site() -> str:
     state.raise_for_status()
     if not state.json().get("kr_listing"):
         raise ValueError("운영 서버가 KRX 상장목록(업종·시총)을 받지 못함")
-    r = http_client.get(f"{SITE}/api/analyze?market=KR&query=005930&news=0", timeout=120)
+    seen = [_site_stock("KR", "005930"), _site_stock("US", "KO")]
+    if state.json().get("yahoo_info_paused"):
+        seen.append("야후 지표가 운영 서버를 막아 네이버로 대신하는 중")
+    return " · ".join(seen)
+
+
+def _site_stock(market: str, query: str) -> str:
+    r = http_client.get(f"{SITE}/api/analyze?market={market}&query={query}&news=0", timeout=120)
     r.raise_for_status()
     got = r.json()
-    need(got.get("meta"), "분석 결과가 비었음")
-    need((got.get("company") or {}).get("summary"), "기업 소개 글이 비었음")
-    _count((got.get("peers") or {}).get("rows"), 3, "피어")
+    need(got.get("meta"), f"{query} 분석 결과가 비었음")
+    need((got.get("company") or {}).get("summary"), f"{query} 기업 소개 글이 비었음")
+    rows = (got.get("peers") or {}).get("rows") or []
+    _count([row for row in rows if row.get("per")], 3, f"{query} 피어의 PER")
     return f"{got['meta']['name']} {r.elapsed.total_seconds():.1f}초"
 
 
 ROUTES = ((naver.FUNDAMENTAL, {"code": "005930"}), (naver.OVERVIEW, {"code": "005930"}),
           (kr_etf_provider.ANALYSIS, {"code": "069500"}), (kr_etf_provider.ITEM_LIST, {}),
-          (bonds.PRICES, {"code": "KR10YT=RR", "page": 1, "size": 10}), (bonds.POLICY_RATES, {}))
+          (bonds.PRICES, {"code": "KR10YT=RR", "page": 1, "size": 10}), (bonds.POLICY_RATES, {}),
+          (naver_us.BASIC, {"code": "AAPL.O"}), (naver_us.EXTRA, {"code": "AAPL.O"}))
 
 OUR_SITE = Source("우리 사이트", "사이트 전체", _site)
 SOURCES = (
     OUR_SITE,
     Source("네이버 종목 지표", "한국 종목 · PER·PBR·목표주가·피어 비교", _naver_fundamental),
     Source("네이버 기업개요", "한국 종목 · 기업 소개 글", _naver_overview),
+    Source("네이버 미국 종목", "미국 종목 · 야후가 막혔을 때의 지표·컨센서스·소개 글", _naver_us),
     Source("네이버 채권 시세", "채권 화면 · 수익률곡선", _naver_bonds),
     Source("네이버 기준금리", "채권 화면 · 기준금리", _policy_rates),
     Source("네이버 ETF 시세", "한국 ETF · 현재가·순자산", _naver_etf_list),
@@ -263,7 +284,7 @@ NOT_CHECKED = {
 }
 CHECKED_HOSTS = {
     "navercomp.wisereport.co.kr", "m.stock.naver.com", "finance.naver.com",
-    "stock.naver.com", "api.stock.naver.com",
+    "stock.naver.com", "api.stock.naver.com", "ac.stock.naver.com",
     "opendart.fss.or.kr", "en.wikipedia.org", "news.google.com",
     "generativelanguage.googleapis.com", "raw.githubusercontent.com",
 }

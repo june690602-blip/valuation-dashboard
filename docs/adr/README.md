@@ -70,3 +70,4 @@
 | [0056](0056-the-predictive-power-was-price-to-book.md) | 판정의 예측력은 1/PBR의 것이었다 — 그리고 '5년에서 무너진다'는 자의 인공물이었다 (ADR-0028·0029 보완·정정) | 채택됨 |
 | [0058](0058-the-free-plan-and-what-it-needed.md) | 서버를 무료 요금제로 옮긴다 — 막던 것은 CPU가 아니라 인증서 목록이었다 | 채택됨 |
 | [0059](0059-notice-when-a-source-moves.md) | 바깥 자료가 끊기면 스스로 옮겨 가고, 못 옮기면 고쳐 놓는다 | 채택됨 |
+| [0060](0060-a-second-company-for-us-metrics.md) | 미국 종목 지표에 두 번째 회사를 붙인다 — 야후가 운영 서버만 막는다 | 채택됨 |

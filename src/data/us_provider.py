@@ -6,8 +6,9 @@ import yfinance as yf
 
 from .base import (PRICE_PERIOD, SHARE_CLASS_GAP, DataProvider, _info_has_substance,
                    build_peer_table, extract_financials, extract_ttm_and_shares,
-                   fetch_index_prices, fetch_info_metrics, fetch_price_pair,
+                   fetch_index_prices, fetch_price_pair,
                    fill_self_from_financials, trim_peers)
+from .info_source import fetch_metrics
 from .models import CompanyData, Consensus, SourceUnavailable, recomm_label
 from .parallel import gather
 from .universe import (detect_financial, find_us, gics_sector_us, peers_us_by_sector,
@@ -21,6 +22,10 @@ INFO_UNAVAILABLE_MESSAGE = ("미국 종목 정보 원천(야후)이 지금 응�
 SHARES_FROM_STATEMENT_WARNING = (
     "야후 종목 정보를 받지 못해 주식수를 최근 분기 재무상태표(전 클래스 합) 기준으로 "
     "썼습니다 — 컨센서스·공식 배수(PER·PBR)·피어 지표는 빠집니다.")
+INFO_FROM_NAVER_WARNING = (
+    "야후 종목 정보를 받지 못해 PER·PBR·컨센서스·피어 지표를 네이버금융 값으로 대신했습니다. "
+    "네이버의 PER은 일회성 손익을 뺀 이익 기준이라 야후보다 낮게 나오는 종목이 있고, "
+    "피어의 이익률·성장률·EV/EBITDA는 빠집니다.")
 
 
 def _shares_from_info(info: dict) -> float | None:
@@ -168,11 +173,13 @@ class USProvider(DataProvider):
         # **실패를 여기서 올리지 않는다.** 시세 실패가 더 친절한 안내문을 갖고 있어
         # 그쪽이 먼저 말해야 하기 때문이다(순차 시절의 순서 = 시세 → 재무 → info).
         # 실패한 경우 아래 태스크들은 빈 정보로 돌지만, 그 결과는 조인에서 버려진다.
-        info_got = gather([("info", lambda: fetch_info_metrics(sym))])["info"]
+        info_got = gather([("info", lambda: fetch_metrics(sym, details=True))])["info"]
         self_info = info_got.or_else({})
         # '없음'과 '못 받음'을 가르는 판정. info가 예외로 실패했든 빈 응답이든 같은 뜻이다 —
         # 시세·재무가 살아 있으면 아래에서 재무상태표 주식수로 분석을 세운다.
         info_ok = _info_has_substance(self_info)
+        info_source = self_info.get("source") or "Yahoo Finance"     # 야후가 막히면 네이버금융
+        from_yahoo = info_source == "Yahoo Finance"
 
         name = meta["name"] if meta["in_sp500"] else (self_info.get("name") or sym)
         sector = meta["sector"] or self_info.get("sector") or ""
@@ -230,8 +237,12 @@ class USProvider(DataProvider):
             # 어긋난다. 오염된 값보다 계산 불가가 정직하다(ADR-0011).
             raise SourceUnavailable(INFO_UNAVAILABLE_MESSAGE)
         mcap = self_info.get("market_cap") or price * shares
+        if shares_from_stmt:      # 네이버 시총은 그 종류의 주식만 센 것일 수 있다
+            mcap = price * shares
 
-        if shares_from_stmt:
+        if info_ok and not from_yahoo:
+            warnings.append(INFO_FROM_NAVER_WARNING)
+        elif shares_from_stmt:
             warnings.append(SHARES_FROM_STATEMENT_WARNING)
         else:
             cls = self_info.get("shares_class")
@@ -328,7 +339,8 @@ class USProvider(DataProvider):
             target_low=self_info.get("target_low"),
             n_analysts=self_info.get("n_analysts"),
             recomm_score=score, recomm_label=recomm_label(score),
-            source="Yahoo Finance · LSEG I/B/E/S(글로벌 애널리스트 추정치 집계)",
+            source=("Yahoo Finance · LSEG I/B/E/S(글로벌 애널리스트 추정치 집계)" if from_yahoo
+                    else info_source),
         )
         if not consensus.has_any():
             consensus = None
@@ -343,15 +355,15 @@ class USProvider(DataProvider):
         official = {
             "PER": self_info.get("per"), "PBR": self_info.get("pbr"),
             "DIV": self_info.get("div_yield"), "beta": self_info.get("beta"),
-            "source": "Yahoo Finance",
+            "source": info_source,
             "데이터출처": {
                 "주가": "Yahoo Finance 수정종가",
                 "주식수·시가총액": ("Yahoo Finance 분기 재무상태표(종목 정보 미수신)"
                                    if shares_from_stmt else "Yahoo Finance"),
                 "재무제표": "Yahoo Finance",
-                "공식 멀티플": "Yahoo Finance",
+                "공식 멀티플": info_source,
                 "피어 선정": basis or "업종 분류 불명",
-                "피어 지표": "Yahoo Finance",
+                "피어 지표": info_source,
             },
         }
 

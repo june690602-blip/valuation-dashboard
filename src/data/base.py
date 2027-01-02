@@ -543,7 +543,7 @@ def _company_shares(info: dict) -> float | None:
     return _pos(g("sharesOutstanding"))
 
 
-@file_cache("yf_profile", ttl_hours=168)
+@file_cache("yf_profile", ttl_hours=168, validate=lambda p: bool(p.get("summary")))
 def fetch_company_profile(yahoo_ticker: str) -> dict:
     """기업 소개용 프로필 — 영문 사업 요약·홈페이지·직원수. 개요는 자주 안 바뀌므로 7일 캐시."""
     info = yf.Ticker(yahoo_ticker).info or {}
@@ -652,6 +652,7 @@ def build_peer_table(yahoo_tickers: list[str], self_ticker: str,
     (순차 30초대 → 병렬 6~8초대). file_cache가 피어마다 다른 키 파일에 쓰므로 안전하다.
     진행은 progress.report()로 알린다(리포터가 없으면 no-op).
     """
+    from .info_source import fetch_metrics
     from .progress import report
 
     rows = {}
@@ -660,7 +661,7 @@ def build_peer_table(yahoo_tickers: list[str], self_ticker: str,
     if uniq:
         report("피어 수집", 0, total)
         with ThreadPoolExecutor(max_workers=min(PEER_FETCH_WORKERS, len(uniq))) as ex:
-            futures = {ex.submit(fetch_info_metrics, t): t for t in uniq}
+            futures = {ex.submit(fetch_metrics, t): t for t in uniq}
             done = 0
             for fut in as_completed(futures):
                 done += 1
@@ -681,6 +682,9 @@ def build_peer_table(yahoo_tickers: list[str], self_ticker: str,
     for c in PEER_COLUMNS:
         if c not in df.columns:
             df[c] = np.nan
+    for c in ("sector", "industry"):      # 글자 칸의 NaN은 '값 있음'으로 읽힌다
+        have = df[c] if c in df.columns else pd.Series(index=df.index, dtype=object)
+        df[c] = have.astype(object).where(have.notna(), None)
     df = df[[c for c in PEER_COLUMNS if c in df.columns] + ["sector", "industry"]]
     numeric = [c for c in df.columns if c not in ("name", "sector", "industry", "is_self")]
     df[numeric] = df[numeric].apply(pd.to_numeric, errors="coerce")

@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from src.data import routes, universe
+from src.data import info_source, routes, universe
 
 
 def snapshot() -> dict:
@@ -14,4 +14,5 @@ def snapshot() -> dict:
     except Exception as exc:  # noqa: BLE001 — 무엇이 나든 '못 쓴다'로 답하는 것이 일이다
         print(f"[상태] KRX 상장목록을 못 받음: {type(exc).__name__}", flush=True)
         listing = False
-    return {"kr_listing": listing, "found_addresses": routes.found()}
+    return {"kr_listing": listing, "found_addresses": routes.found(),
+            "yahoo_info_paused": info_source.yahoo_paused()}
