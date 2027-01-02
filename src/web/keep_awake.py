@@ -1,4 +1,4 @@
-"""무료 서버가 잠들지 않게 10분마다 자기 공개 주소를 두드린다 (ADR-0058).
+"""무료 서버가 잠들지 않게 6분마다 자기 공개 주소를 두드린다 (ADR-0058).
 
 Render 무료 웹서비스는 **들어오는 요청이 15분 없으면 꺼진다.** 다음 방문자가 켜지는 데
 약 1분을 내고, 디스크가 휘발성이라 예열해 둔 캐시도 함께 사라진다.
@@ -17,7 +17,9 @@ import threading
 import time
 from typing import Callable
 
-INTERVAL_SEC = 600      # 한도 15분. 한 번 실패해도 바로 꺼지지는 않게 넉넉히 안쪽으로.
+# 한도가 15분이다. 한 번 실패해도(응답을 30초 기다리고) 다음 것이 13분에 닿는다.
+INTERVAL_SEC = 360
+PING_TIMEOUT_SEC = 30
 
 
 def target_url(env=None) -> str | None:
@@ -29,17 +31,21 @@ def target_url(env=None) -> str | None:
 
 def _ping(url: str) -> None:
     import requests
-    requests.head(url, timeout=30).raise_for_status()           # 본문 없이 — 전송량을 안 쓴다
+    requests.head(url, timeout=PING_TIMEOUT_SEC).raise_for_status()           # 본문 없이 — 전송량을 안 쓴다
+
+
+def _log(line: str) -> None:
+    print(line, flush=True)     # 쌓아 두면 실패가 로그에 안 보인다
 
 
 def run(url: str, ping: Callable = _ping, sleep: Callable = time.sleep,
-        log: Callable = print) -> None:
+        log: Callable = _log) -> None:
     while True:
         sleep(INTERVAL_SEC)
         try:
             ping(url)
         except Exception as e:  # noqa: BLE001 — 한 번의 실패가 이 장치를 끝내면 안 된다
-            log(f"  [깨움] 실패(다음에 다시): {type(e).__name__}")
+            log(f"  [깨움] 실패(다음에 다시): {type(e).__name__}: {e}")
 
 
 def start(env=None) -> threading.Thread | None:

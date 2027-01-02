@@ -29,7 +29,9 @@ class TargetTests(unittest.TestCase):
 
 class LoopTests(unittest.TestCase):
     def test_interval_is_inside_the_idle_limit(self):
-        self.assertLess(keep_awake.INTERVAL_SEC * 1.4, 15 * 60)
+        """한 번 실패해도(응답을 끝까지 기다리고) 다음 것이 15분 안에 닿아야 한다."""
+        gap = 2 * (keep_awake.INTERVAL_SEC + keep_awake.PING_TIMEOUT_SEC)
+        self.assertLess(gap, 15 * 60)
 
     def test_a_failed_ping_does_not_stop_the_loop(self):
         seen, lines, naps = [], [], []

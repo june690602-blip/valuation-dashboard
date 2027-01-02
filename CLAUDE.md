@@ -10,7 +10,7 @@
 >
 > **⚠ 서버는 Render 무료 요금제로 돕니다**([ADR-0058](docs/adr/0058-the-free-plan-and-what-it-needed.md)) —
 > CPU가 0.1개라 무거운 계산을 요청 안에 넣으면 그대로 대기가 됩니다. **바깥 요청은
-> `requests.get`이 아니라 `src/data/http_client.py`로 보내세요**(CPU 차이가 100배입니다).
+> `requests.get`이 아니라 `src/data/http_client.py`로 보내세요**(윈도우 로컬 실측으로 50건 CPU 22초 → 0.2초).
 > 같은 Render 작업공간에 무료 웹서비스를 하나 더 만들면 월 시간 한도를 넘어 사이트가 멈춥니다.
 >
 > **US 계수 문제는 끝났습니다** — 아래 ⏱ 절이 *"3~4일 지켜보자"*였는데, 재보니

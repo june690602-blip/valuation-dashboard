@@ -35,6 +35,10 @@ def _tls_context():
     """프로세스에 하나뿐인 TLS 설정. urllib3가 스스로 만들 때와 같은 설정에 목록만 얹는다."""
     ctx = create_urllib3_context()
     ctx.load_verify_locations(_ca_path())
+    # urllib3는 연결마다 이 목록을 다시 건다. 설정을 나눠 쓰면 다른 스레드가 읽는 메모리를
+    # 푸는 셈이라(파이썬 3.12 · gh-134698) 한 번만 걸고 뒤의 호출은 흘려보낸다.
+    ctx.set_alpn_protocols(["http/1.1"])
+    ctx.set_alpn_protocols = lambda _protocols: None
     return ctx
 
 
@@ -42,6 +46,9 @@ class _SharedTLSAdapter(HTTPAdapter):
     def init_poolmanager(self, *args, **kwargs):
         kwargs["ssl_context"] = _tls_context()
         super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, proxy, **kwargs):
+        return super().proxy_manager_for(proxy, ssl_context=_tls_context(), **kwargs)
 
     def cert_verify(self, conn, url, verify, cert):
         if not verify:

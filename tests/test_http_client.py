@@ -72,6 +72,18 @@ class SharedContextTests(unittest.TestCase):
                     http_client.get(f"https://127.0.0.1:{server.port}/", timeout=5)
         self.assertEqual(_CountingContext.loads, 0)
 
+    def test_later_connections_do_not_touch_the_shared_alpn_list(self):
+        """urllib3는 연결마다 ALPN 목록을 다시 건다. 파이썬 3.12에서는 다른 스레드가 그 메모리를
+        읽는 중에 풀릴 수 있다(gh-134698) — 한 번 건 뒤로는 손대지 않는다."""
+        ctx = http_client._tls_context()
+        with patch.object(ssl.SSLContext, "set_alpn_protocols") as underlying:
+            ctx.set_alpn_protocols(["http/1.1"])
+        underlying.assert_not_called()
+
+    def test_a_proxy_uses_the_same_context(self):
+        manager = http_client._SharedTLSAdapter().proxy_manager_for("http://127.0.0.1:3128")
+        self.assertIs(manager.connection_pool_kw["ssl_context"], http_client._tls_context())
+
     def test_the_context_is_built_once(self):
         self.assertIs(http_client._tls_context(), http_client._tls_context())
 
