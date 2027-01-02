@@ -36,9 +36,6 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      # 사용자 의견을 운영자 메일로 중계할 폼 URL(가입 불필요 무료 서비스). 비워두면 서버 로그에만 남는다.
-      - key: FEEDBACK_ENDPOINT
-        sync: false
       # ── 방문자 분석 (docs/analytics-setup.md 참고) ──
       # 추적용 공개 ID — GA 측정 ID(G-…), Clarity 프로젝트 ID
       - key: GA_MEASUREMENT_ID
